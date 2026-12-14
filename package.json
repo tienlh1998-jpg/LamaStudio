@@ -1,0 +1,21 @@
+{
+  "name": "minh-am-studio",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "check": "node --check src/app.js && node --check src/sources.js && node --check src/ui-format.js && node --check src/store.js && node --check src/library.js && node --check src/audio-engine.js && node --check src/workflow.js && node --check src/scene.js && node --check src/render.js && node --check src/editing.js && node --check src/timeline.js && node --check server.mjs && node --check backend/api.mjs && node --check backend/project-store.mjs && node --check backend/project-package.mjs && node --check backend/alignment.mjs && node --check backend/render.mjs && node --check backend/audio-filters.mjs && node --check backend/demucs.mjs && node --check backend/storage.mjs && node --check backend/audio-analysis.mjs && node --check backend/audio-master.mjs && node --check backend/shorts.mjs && node --check backend/source-store.mjs && node --check backend/source-tools.mjs && node --check backend/reference-store.mjs && node --check backend/section-report.mjs && node --check backend/vocal-qc.mjs && node --check backend/take-compare.mjs && node --check backend/separation-worker.mjs && node --check tools/setup-model.mjs && node --check tools/setup-separation-model.mjs",
+    "setup:model": "node tools/setup-model.mjs",
+    "setup:separation-model": "node tools/setup-separation-model.mjs"
+  },
+  "dependencies": {
+    "ffmpeg-static": "5.2.0",
+    "onnxruntime-node": "1.23.2",
+    "playwright-core": "1.56.1"
+  }
+}

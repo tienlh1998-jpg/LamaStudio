@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101315">
+  <title>Minh Âm Studio — Không gian sáng tạo âm nhạc</title>
+  <link rel="icon" type="image/svg+xml" href="./src/favicon.svg">
+  <link rel="stylesheet" href="./src/style.css">
+  <link rel="stylesheet" href="./src/editor-tools.css">
+  <link rel="stylesheet" href="./src/library.css">
+  <link rel="stylesheet" href="./src/audio-tools.css">
+  <link rel="stylesheet" href="./src/video-background.css">
+  <link rel="stylesheet" href="./src/branding.css">
+  <link rel="stylesheet" href="./src/sources.css">
+</head>
+<body>
+  <div id="app"></div>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <input type="file" id="project-file" accept=".json,.zip,.luma" hidden>
+  <input type="file" id="audio-file" accept="audio/*" hidden>
+  <input type="file" id="background-file" accept="image/*,video/mp4,video/webm,.mp4,.webm" hidden>
+  <input type="file" id="background-slides-file" accept="image/png,image/jpeg,image/webp,image/svg+xml,.png,.jpg,.jpeg,.webp,.svg" multiple hidden>
+  <input type="file" id="overlay-file" accept="image/*" hidden>
+  <script type="module" src="./src/app.js"></script>
+</body>
+</html>

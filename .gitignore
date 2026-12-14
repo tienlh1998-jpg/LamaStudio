@@ -1,0 +1,10 @@
+node_modules/
+data/
+models/
+machine/
+*.log
+/.zcode/
+/exports/
+/Mau-san-khau-LumaStudio.mp4
+/suno-vietnamese-songwriter*
+/DANH-GIA-SKILL-SUNO.md

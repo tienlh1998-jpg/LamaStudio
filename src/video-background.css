@@ -1,0 +1,8 @@
+.custom-image>.sun,.custom-image>.mountain,.custom-image>.landscape-grain,.custom-video>.sun,.custom-video>.mountain,.custom-video>.landscape-grain{display:none}.landscape #background-video{display:none;position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center;pointer-events:none;background:#111}.subtitle-download{margin:6px 14px 0;width:calc(100% - 28px)!important;color:#a8c9ba;font-size:10px!important}.wave-track>label{width:90px}.stage .visualizer canvas{filter:drop-shadow(0 2px 8px #0006)}
+.background-image{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center;pointer-events:none;display:none;transform-origin:center;will-change:transform,opacity,filter}
+.background-track.has-slides{position:relative;display:block;padding:0;overflow:hidden}
+.background-segment{position:absolute;top:0;bottom:0;padding:0 7px;border:0;border-right:1px solid #9bc1a744;background:#345442aa;color:#c5e0cc;font-size:8px;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
+.background-segment span{display:inline-grid;place-items:center;width:14px;height:14px;margin-right:5px;border-radius:50%;background:#b6ecd122;color:#d7f3df;font-size:8px}
+.background-segment:hover{background:#47745a}
+.background-segment.active{background:#5d8b6d;color:#f0fff4;box-shadow:inset 0 -2px #d8f3e0}
+.landscape{z-index:0}

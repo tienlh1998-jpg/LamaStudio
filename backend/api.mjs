@@ -1,0 +1,703 @@
+import { mkdir, readFile, writeFile, stat, rm, rename } from 'node:fs/promises';
+import { createReadStream, createWriteStream } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
+import { Transform } from 'node:stream';
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+import { Worker } from 'node:worker_threads';
+import { fileURLToPath } from 'node:url';
+import ffmpeg from 'ffmpeg-static';
+import { runFFmpeg, renderVideo, browserPath } from './render.mjs';
+import { validateProject } from '../src/store.js';
+import { mixTrackGains } from '../src/audio-mix.js';
+import { availableProviders } from './alignment.mjs';
+import { ProjectStore } from './project-store.mjs';
+import { preparePackage, receivePackage, sendPackage } from './project-package.mjs';
+import { processDenoise, processJoin } from './audio-filters.mjs';
+import { separateTracks } from './demucs.mjs';
+import { analyzeAudio, analyzeReference } from './audio-analysis.mjs';
+import { masterAudio } from './audio-master.mjs';
+import { cutShorts } from './shorts.mjs';
+import { SourceStore, SOURCE_MIME_EXT, normalizeSteps } from './source-store.mjs';
+import { ReferenceStore } from './reference-store.mjs';
+import { analyzeSections } from './section-report.mjs';
+import { analyzeVocal } from './vocal-qc.mjs';
+import { compareTakeFiles } from './take-compare.mjs';
+import { renderVersion, quickMetrics, adoptVersion } from './source-tools.mjs';
+import { storageReport, cleanStorage } from './storage.mjs';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const dataRoot = path.resolve(process.env.LUMA_DATA_DIR || path.join(root, 'data')); const mediaRoot = path.join(dataRoot, 'media'); const jobsRoot = path.join(dataRoot, 'jobs'); const importsRoot = path.join(dataRoot, 'imports');
+const configRoot = path.resolve(process.env.LUMA_CONFIG_DIR || path.join(root, 'machine'));
+const projectStore = new ProjectStore(dataRoot, configRoot);
+const sourceStore = new SourceStore(dataRoot);
+const referenceStore = new ReferenceStore(dataRoot);
+const sourcesRoot = path.join(dataRoot, 'sources');
+const referencesRoot = path.join(dataRoot, 'references');
+const packageCache = new Map();
+const modelRoot = path.join(root, 'models', 'omni-300m');
+const jobs = new Map();
+const uuid = value => /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value);
+let activeJob;
+
+function json(response, status, value) { response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); response.end(JSON.stringify(value)); }
+async function bodyJson(request) {
+  const chunks = []; let size = 0;
+  for await (const chunk of request) { size += chunk.length; if (size > 4000000) throw new Error('Dữ liệu dự án quá lớn.'); chunks.push(chunk); }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+async function media(id) {
+  if (!uuid(id)) throw new Error('Mã media không hợp lệ.');
+  const meta = JSON.parse(await readFile(path.join(mediaRoot, id + '.json'), 'utf8'));
+  return { ...meta, path: path.join(mediaRoot, id + '.bin') };
+}
+function describe(job) { return { id: job.id, type: job.type, state: job.state, progress: job.progress, indeterminate: job.indeterminate === true, message: job.message, result: job.result, error: job.error }; }
+function update(job, progress, message) {
+  if (job.state !== 'running') return;
+  if (Number.isFinite(progress)) { job.progress = Math.max(job.progress || 0, Math.min(99, progress)); job.indeterminate = false; }
+  else job.indeterminate = true;
+  job.message = message;
+}
+async function removeTemporaryMedia(sources = []) {
+  for (const source of sources) if (source?.temporary && uuid(source.id)) {
+    await Promise.all([rm(path.join(mediaRoot, `${source.id}.bin`), { force: true }), rm(path.join(mediaRoot, `${source.id}.json`), { force: true })]);
+  }
+}
+
+async function startJob(type, payload, origin) {
+  if (activeJob) throw new Error('Đang có tác vụ xử lý. Hãy chờ hoàn tất hoặc hủy tác vụ hiện tại.');
+  const project = validateProject(payload.project);
+  if (project.duration > 600 || project.duration < .1) throw new Error('Bản hiện tại hỗ trợ nhạc dài từ 0,1 giây đến 10 phút.');
+  if (project.lines.reduce((sum, line) => sum + line.text.length, 0) > 20000) throw new Error('Lời quá dài cho một lượt xử lý.');
+  const provider = payload.provider || 'auto';
+  if (type === 'align' && !availableProviders().includes(provider)) throw new Error('Bộ xử lý không khả dụng. Hãy chọn CPU hoặc Tự động.');
+  const main = project.audioAsset ? await media(project.audioAsset) : null;
+  const videoAudio = project.backgroundAudioAsset ? await media(project.backgroundAudioAsset) : null;
+  const alignSource = type === 'align' ? (payload.vocalAsset ? await media(payload.vocalAsset) : main || videoAudio) : null;
+  if (!main && !videoAudio && !alignSource) throw new Error('Hãy chọn file nhạc hoặc lấy âm thanh từ video nền trước.');
+  const durationSource = main || videoAudio || alignSource;
+  if (!durationSource.type.startsWith('audio/')) throw new Error('Track âm thanh chính phải là file âm thanh.');
+  if (alignSource && !alignSource.type.startsWith('audio/')) throw new Error('Nguồn căn lời phải là file âm thanh.');
+  if (project.backgroundAsset) await media(project.backgroundAsset);
+  for (const slide of project.backgroundSlides || []) if (slide.asset) {
+    const asset = await media(slide.asset);
+    if (!asset.type.startsWith('image/')) throw new Error('Slideshow chỉ hỗ trợ file ảnh tĩnh.');
+  }
+  const useMain = main && !project.audioMuted;
+  const useBackground = videoAudio && videoAudio.path !== main?.path && !project.backgroundMuted;
+  const gains = mixTrackGains(useMain ? project.audioVolume : 0, useBackground ? project.backgroundVolume : 0);
+  const audioTracks = [];
+  if (useMain) audioTracks.push({ path: main.path, gain: gains.audio });
+  if (useBackground) audioTracks.push({ path: videoAudio.path, gain: gains.background });
+  if (type === 'export' && !audioTracks.length) throw new Error('Tất cả track âm thanh đang tắt. Bật ít nhất một track trước khi xuất video.');
+  const start = type === 'export' ? Number(payload.start ?? 0) : 0;
+  const end = type === 'export' ? Number(payload.end ?? project.duration) : project.duration;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start || end > project.duration + .01) throw new Error('Khoảng xuất không hợp lệ.');
+  if (type === 'export' && project.lines.some(line => line.end > project.duration + .01)) throw new Error('Có câu lời vượt thời lượng nhạc. Hãy chỉnh timing trước khi xuất video.');
+  const job = { id: randomUUID(), type, state: 'running', progress: 0, message: 'Đang chuẩn bị âm thanh', controller: new AbortController() };
+  const folder = path.join(jobsRoot, job.id); await mkdir(folder, { recursive: true });
+  if (activeJob) { await rm(folder, { recursive: true, force: true }); throw new Error('Đang có tác vụ xử lý. Hãy chờ hoàn tất hoặc hủy tác vụ hiện tại.'); }
+  jobs.set(job.id, job); activeJob = job.id;
+  const pcmPath = path.join(folder, 'audio.f32');
+  const signal = job.controller.signal;
+  (async () => {
+    try {
+      if (type === 'align') {
+        await runFFmpeg(['-y', '-i', alignSource.path, '-vn', '-ac', '1', '-ar', '16000', '-t', '600', '-f', 'f32le', pcmPath], signal);
+      } else if (audioTracks.length === 1) {
+        const [track] = audioTracks;
+        await runFFmpeg(['-y', '-i', track.path, '-vn', '-af', `volume=${track.gain}`, '-ac', '1', '-ar', '16000', '-t', '600', '-f', 'f32le', pcmPath], signal);
+      } else {
+        const filter = `${audioTracks.map((_, index) => `[${index}:a]`).join('')}amix=inputs=${audioTracks.length}:weights='${audioTracks.map(track => track.gain).join(' ')}':duration=longest:dropout_transition=0:normalize=0,aresample=16000`;
+        await runFFmpeg(['-y', ...audioTracks.flatMap(track => ['-i', track.path]), '-vn', '-filter_complex', filter, '-ac', '1', '-ar', '16000', '-t', '600', '-f', 'f32le', pcmPath], signal);
+      }
+      const decodedDuration = (await stat(pcmPath)).size / 64000;
+      if (decodedDuration < .1) throw new Error('File âm thanh quá ngắn hoặc không giải mã được.');
+      if (type === 'align' && Math.abs(decodedDuration - project.duration) > 1) throw new Error('Thời lượng nguồn xử lý lệch với dự án. Hãy dùng nhạc/vocal đầy đủ, cùng thời điểm bắt đầu và độ dài.');
+      if (type === 'export' && decodedDuration < project.duration - 1) throw new Error('Track âm thanh ngắn hơn thời lượng dự án. Hãy kiểm tra lại các track đang bật.');
+      signal.throwIfAborted();
+      if (type === 'align') {
+        job.result = await new Promise((resolve, reject) => {
+          const worker = new Worker(new URL('./alignment.mjs', import.meta.url), { workerData: { modelPath: path.join(modelRoot, 'fp16', 'model.onnx'), tokenizerPath: path.join(modelRoot, 'tokenizer.model'), pcmPath, lines: project.lines, provider } });
+          let settled = false;
+          const abort = () => { worker.terminate(); reject(new Error('Đã hủy tác vụ.')); };
+          signal.addEventListener('abort', abort, { once: true });
+          worker.on('message', message => {
+            if (message.progress !== undefined) update(job, message.progress, message.message);
+            if (message.error) { settled = true; reject(new Error(message.error)); }
+            if (message.result) { settled = true; resolve(message.result); }
+          });
+          worker.on('error', reject); worker.on('exit', code => { signal.removeEventListener('abort', abort); if (!settled && !signal.aborted) reject(new Error(`Engine dừng trước khi có kết quả (${code}).`)); });
+        });
+      } else {
+        job.outputPath = path.join(folder, 'video.mp4');
+        job.result = await renderVideo({ project, audioTracks, pcmPath, outputPath: job.outputPath, start, end, resolution: [360, 720, 1080].includes(Number(payload.resolution)) ? Number(payload.resolution) : 720, fps: [24, 30].includes(Number(payload.fps)) ? Number(payload.fps) : 24, origin }, (progress, message) => update(job, progress, message), signal);
+      }
+      if (signal.aborted) throw new Error('Đã hủy tác vụ.');
+      job.state = 'done'; job.progress = 100; job.message = type === 'align' ? 'Đã căn xong từng từ' : 'Video MP4 đã sẵn sàng';
+    } catch (error) { job.state = signal.aborted ? 'cancelled' : 'failed'; job.error = signal.aborted ? 'Đã hủy tác vụ.' : error.message; job.message = job.error; }
+    finally {
+      if (activeJob === job.id) activeJob = null;
+      await rm(pcmPath, { force: true }).catch(() => {});
+      if (job.state !== 'done' && job.outputPath) await rm(job.outputPath, { force: true }).catch(() => {});
+      if (type === 'align' || job.state !== 'done') await rm(folder, { recursive: true, force: true }).catch(() => {});
+    }
+  })();
+  return describe(job);
+}
+
+async function startAudioTool(payload) {
+  const tool = String(payload.tool || '');
+  if (!['vocals', 'beat', 'stems', 'denoise', 'join', 'analyze', 'master'].includes(tool)) throw new Error('Công cụ âm thanh không hợp lệ.');
+  const sourceIds = tool === 'join' ? payload.sourceIds : [payload.sourceId];
+  if (!Array.isArray(sourceIds) || sourceIds.length < (tool === 'join' ? 2 : 1) || sourceIds.length > (tool === 'join' ? 8 : 1) || sourceIds.some(id => !uuid(id))) throw new Error(tool === 'join' ? 'Hãy chọn từ 2 đến 8 file nhạc.' : 'File nhạc chưa được tải lên kho local.');
+  const sources = await Promise.all(sourceIds.map(media));
+  if (sources.some(source => !source.type.startsWith('audio/'))) throw new Error('Chỉ nhận file âm thanh.');
+  const modelPath = path.join(root, 'models', 'htdemucs-onnx', 'htdemucs_fp16weights.onnx');
+  if (['vocals', 'beat', 'stems'].includes(tool)) {
+    const modelInfo = await stat(modelPath).catch(() => null);
+    if (!modelInfo || modelInfo.size < 150 * 1024 * 1024) throw new Error('Chưa cài model tách nhạc. Chạy `npm run setup:separation-model` một lần rồi thử lại.');
+    if (!['auto', 'cpu', 'dml'].includes(payload.provider || 'auto')) throw new Error('Bộ xử lý không hợp lệ.');
+  }
+  if (tool === 'denoise') { const strength = Number(payload.strength ?? .5); if (!Number.isFinite(strength) || strength < 0 || strength > 1) throw new Error('Mức lọc nhiễu cần nằm từ 0 đến 1.'); }
+  if (tool === 'join') { const crossfade = Number(payload.crossfade ?? 0); if (!Number.isFinite(crossfade) || crossfade < 0 || crossfade > 5) throw new Error('Thời gian crossfade cần từ 0 đến 5 giây.'); }
+  if (tool === 'master') {
+    const truePeak = Number(payload.truePeak ?? -1.5);
+    if (![-1, -1.5, -2].includes(truePeak)) throw new Error('True peak mục tiêu phải là -1, -1,5 hoặc -2 dBTP.');
+    if (payload.preserveLoudness !== true) {
+      const target = Number(payload.targetLufs ?? -14);
+      if (![-23, -16, -14].includes(target)) throw new Error('Mức loudness mục tiêu phải là -14, -16 hoặc -23 LUFS.');
+    }
+  }
+  const job = { id: randomUUID(), type: 'audio-tools', state: 'running', progress: 0, message: 'Đang chuẩn bị file âm thanh', controller: new AbortController() };
+  const folder = path.join(jobsRoot, job.id); await mkdir(folder, { recursive: true });
+  if (activeJob) { await rm(folder, { recursive: true, force: true }); throw new Error('Đang có tác vụ xử lý. Hãy chờ hoàn tất hoặc hủy tác vụ hiện tại.'); }
+  jobs.set(job.id, job); activeJob = job.id;
+  const signal = job.controller.signal;
+  (async () => {
+    try {
+      if (tool === 'analyze') {
+        job.result = { report: await analyzeAudio({ inputPath: sources[0].path, outputDir: folder, signal, progress: (value, message) => update(job, value, message) }) };
+      } else if (tool === 'master') {
+        const preserveLoudness = payload.preserveLoudness === true;
+        update(job, 4, 'Đang chuẩn bị chuẩn hóa âm lượng');
+        const details = await masterAudio({
+          inputPath: sources[0].path,
+          outputPath: path.join(folder, 'master.wav'),
+          targetLufs: preserveLoudness ? null : Number(payload.targetLufs ?? -14),
+          truePeak: Number(payload.truePeak ?? -1.5),
+          signal,
+          onProgress: (value, message) => update(job, value, message)
+        });
+        job.result = {
+          files: [{ key: 'master', filename: 'Minh-Am-master.wav', mime: 'audio/wav', format: 'WAV · 48 kHz · 24-bit stereo' }],
+          master: details
+        };
+      } else if (tool === 'denoise') {
+        update(job, 15, 'Đang lọc nhiễu bằng FFmpeg');
+        const file = await processDenoise({ inputPath: sources[0].path, outputPath: path.join(folder, 'cleaned.wav'), strength: Number(payload.strength ?? .5), runFFmpeg, signal, onProgress: (value, message) => update(job, value, message) });
+        job.result = { files: [{ ...file, key: 'cleaned' }] };
+      } else if (tool === 'join') {
+        update(job, 10, 'Đang ghép các file nhạc');
+        const file = await processJoin({ inputPaths: sources.map(source => source.path), outputPath: path.join(folder, 'joined.wav'), crossfade: Number(payload.crossfade ?? 0), runFFmpeg, signal, onProgress: (value, message) => update(job, value, message) });
+        job.result = { files: [{ ...file, key: 'joined' }] };
+      } else {
+        const pcmPath = path.join(folder, 'mix.f32');
+        await runFFmpeg(['-y', '-i', sources[0].path, '-vn', '-ac', '2', '-ar', '44100', '-t', '600', '-f', 'f32le', pcmPath], signal);
+        const duration = (await stat(pcmPath)).size / (44100 * 2 * 4);
+        if (duration < .1 || duration > 600) throw new Error('File âm thanh cần dài từ 0,1 giây đến 10 phút.');
+        const keepStems = tool === 'stems' ? ['drums', 'bass', 'other', 'vocals'] : tool === 'beat' ? ['drums', 'bass', 'other'] : ['vocals'];
+        const rawFiles = await separateTracks({ inputPath: pcmPath, outputDir: folder, modelPath, keepStems, provider: payload.provider || 'auto', signal, progress: (value, message) => update(job, value, message) });
+        if (tool === 'beat') {
+          const stems = ['drums', 'bass', 'other'].map(stem => rawFiles[stem]);
+          const filter = stems.map((_, index) => `[${index}:a]`).join('') + `amix=inputs=${stems.length}:normalize=0,aresample=44100,apad=whole_dur=${duration.toFixed(3)},atrim=duration=${duration.toFixed(3)}[out]`;
+          await runFFmpeg(['-y', ...stems.flatMap(file => ['-f', 'f32le', '-ar', '44100', '-ac', '2', '-i', file]), '-filter_complex', filter, '-map', '[out]', '-c:a', 'pcm_s16le', '-f', 'wav', path.join(folder, 'beat.wav')], signal, { duration, progressStart: 94, progressEnd: 99, message: 'Đang hoàn tất file beat', onProgress: (value, message) => update(job, value, message) });
+          job.result = { files: [{ key: 'beat', filename: 'Minh-Am-beat.wav', mime: 'audio/wav', format: 'WAV · 44.1 kHz stereo', duration }] };
+        } else {
+          const files = [];
+          for (const stem of keepStems) {
+            signal.throwIfAborted();
+            const progressStart = 94 + (files.length / keepStems.length) * 5;
+            const progressEnd = 94 + ((files.length + 1) / keepStems.length) * 5;
+            await runFFmpeg(['-y', '-f', 'f32le', '-ar', '44100', '-ac', '2', '-i', rawFiles[stem], '-c:a', 'pcm_s16le', '-f', 'wav', path.join(folder, `${stem}.wav`)], signal, { duration, progressStart, progressEnd, message: `Đang hoàn tất WAV · ${stem}`, onProgress: (value, message) => update(job, value, message) });
+            files.push({ key: stem, filename: `Minh-Am-${stem}.wav`, mime: 'audio/wav', format: 'WAV · 44.1 kHz stereo', duration });
+          }
+          job.result = { files };
+        }
+        await rm(pcmPath, { force: true });
+        for (const file of Object.values(rawFiles)) await rm(file, { force: true });
+      }
+      if (signal.aborted) throw new Error('Đã hủy tác vụ.');
+      job.state = 'done'; job.progress = 100; job.indeterminate = false; job.message = tool === 'analyze' ? 'Đã phân tích xong' : tool === 'master' ? 'Đã chuẩn hóa xong' : 'Âm thanh đã sẵn sàng';
+    } catch (error) { job.state = signal.aborted ? 'cancelled' : 'failed'; job.error = signal.aborted ? 'Đã hủy tác vụ.' : error.message; job.message = job.error; }
+    finally {
+      if (activeJob === job.id) activeJob = null;
+      if (job.state !== 'done' || tool === 'analyze') await rm(folder, { recursive: true, force: true }).catch(() => {});
+      await removeTemporaryMedia(sources).catch(() => {});
+    }
+  })();
+  return describe(job);
+}
+
+async function startShortJob(payload) {
+  if (!uuid(payload.sourceId)) throw new Error('File video chưa được tải lên kho local.');
+  const segments = payload.segments;
+  if (!Array.isArray(segments) || segments.length < 1 || segments.length > 2) throw new Error('Chỉ hỗ trợ 1–2 short mỗi lượt.');
+  const source = await media(payload.sourceId);
+  if (!['video/mp4', 'video/webm'].includes(source.type)) throw new Error('Hãy chọn file video MP4 hoặc WebM.');
+  const job = { id: randomUUID(), type: 'short', state: 'running', progress: 0, message: 'Đang chuẩn bị cắt short', controller: new AbortController() };
+  const folder = path.join(jobsRoot, job.id); await mkdir(folder, { recursive: true });
+  if (activeJob) { await rm(folder, { recursive: true, force: true }); throw new Error('Đang có tác vụ xử lý. Hãy chờ hoàn tất hoặc hủy tác vụ hiện tại.'); }
+  jobs.set(job.id, job); activeJob = job.id;
+  const signal = job.controller.signal;
+  (async () => {
+    try {
+      update(job, 3, 'Đang đọc video nguồn');
+      job.result = { files: await cutShorts({ inputPath: source.path, outputDir: folder, segments, runFFmpeg, signal, onProgress: (value, message) => update(job, value, message) }) };
+      if (signal.aborted) throw new Error('Đã hủy tác vụ.');
+      job.state = 'done'; job.progress = 100; job.indeterminate = false; job.message = 'Đã cắt short xong';
+    } catch (error) { job.state = signal.aborted ? 'cancelled' : 'failed'; job.error = signal.aborted ? 'Đã hủy tác vụ.' : error.message; job.message = job.error; }
+    finally {
+      if (activeJob === job.id) activeJob = null;
+      if (job.state !== 'done') await rm(folder, { recursive: true, force: true }).catch(() => {});
+      await removeTemporaryMedia([source]).catch(() => {});
+    }
+  })();
+  return describe(job);
+}
+
+
+function serveSourceAudio(request, response, filename, type) {
+  return stat(filename).then(info => {
+    const range = request.headers.range?.match(/^bytes=(\d+)-(\d*)$/);
+    const start = range ? Number(range[1]) : 0; const end = range && range[2] ? Math.min(info.size - 1, Number(range[2])) : info.size - 1;
+    if (start > end || start >= info.size) { response.writeHead(416).end(); return; }
+    response.writeHead(range ? 206 : 200, { 'Content-Type': type, 'Content-Length': end - start + 1, 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff', ...(range ? { 'Content-Range': `bytes ${start}-${end}/${info.size}` } : {}) });
+    createReadStream(filename, { start, end }).pipe(response);
+  });
+}
+
+async function startSourceAnalyze(sourceId, payload) {
+  const record = await sourceStore.read(sourceId); if (!record) throw Object.assign(new Error('Không tìm thấy Nguồn nhạc.'), { status: 404 });
+  const targetType = payload.targetType === 'version' ? 'version' : payload.targetType === 'take' ? 'take' : null;
+  if (!targetType || !uuid(payload.targetId)) throw new Error('Đối tượng cần đo không hợp lệ.');
+  const target = targetType === 'take' ? record.takes.find(item => item.id === payload.targetId) : record.versions.find(item => item.id === payload.targetId);
+  if (!target) throw new Error('Không tìm thấy take/version cần đo.');
+  const inputPath = targetType === 'take' ? sourceStore.takePath(sourceId, target) : sourceStore.versionPath(sourceId, target);
+  if (activeJob) throw new Error('Đang có tác vụ xử lý. Hãy chờ hoặc hủy tác vụ hiện tại.');
+  const job = { id: randomUUID(), type: 'source-analyze', state: 'running', progress: 0, message: 'Đang chuẩn bị đo chất lượng', controller: new AbortController() };
+  jobs.set(job.id, job); activeJob = job.id; const signal = job.controller.signal; const workDir = sourceStore.tmpPath(sourceId, job.id);
+  (async () => {
+    try {
+      await mkdir(workDir, { recursive: true });
+      const report = await analyzeAudio({ inputPath, outputDir: workDir, signal, progress: (value, message) => update(job, value, message) });
+      if (Number(report.sourceDuration) > 600.5) throw new Error('Chỉ đo file nguồn tối đa 10 phút. Hãy chia nhỏ file trước.');
+      const added = await sourceStore.addReport(sourceId, report, targetType, target.id);
+      job.result = { reportId: added.reportId, summary: added.summary, metrics: report.metrics };
+      job.state = 'done'; job.progress = 100; job.indeterminate = false; job.message = 'Đã đo xong chất lượng';
+    } catch (error) { job.state = signal.aborted ? 'cancelled' : 'failed'; job.error = signal.aborted ? 'Đã hủy tác vụ.' : error.message; job.message = job.error; }
+    finally { if (activeJob === job.id) activeJob = null; await rm(workDir, { recursive: true, force: true }).catch(() => {}); }
+  })();
+  return describe(job);
+}
+
+async function startSourceVersion(sourceId, payload) {
+  const record = await sourceStore.read(sourceId); if (!record) throw Object.assign(new Error('Không tìm thấy Nguồn nhạc.'), { status: 404 });
+  const take = record.takes.find(item => item.id === payload.takeId); if (!take) throw new Error('Không tìm thấy take gốc.');
+  if (Number(take.duration) > 600.5) throw new Error('Chỉ xử lý take tối đa 10 phút.');
+  const base = payload.baseVersionId ? record.versions.find(item => item.id === payload.baseVersionId) : null;
+  if (payload.baseVersionId && (!base || base.takeId !== take.id)) throw new Error('Version nền không thuộc take này.');
+  const step = normalizeSteps([payload.step])[0];
+  const steps = [...(base?.steps || [])];
+  if (step.type === 'matchEq' || step.type === 'deharsh') { const loudnormIndex = steps.findIndex(item => item.type === 'loudnorm'); if (loudnormIndex >= 0) steps.splice(loudnormIndex, 0, step); else steps.push(step); }
+  else steps.push(step);
+  if (steps.length > 10) throw new Error('Version tối đa 10 bước.');
+  const referenceProfiles = new Map();
+  for (const item of steps) if (item.type === 'matchEq') { const profile = await referenceStore.read(item.profileId); if (!profile) throw new Error('Reference profile của Match EQ không còn tồn tại.'); referenceProfiles.set(item.profileId, profile); }
+  if (activeJob) throw new Error('Đang có tác vụ xử lý. Hãy chờ hoặc hủy tác vụ hiện tại.');
+  const allocation = await sourceStore.allocateVersion(sourceId);
+  const job = { id: randomUUID(), type: 'source-version', state: 'running', progress: 0, message: 'Đang chuẩn bị render version', controller: new AbortController() };
+  jobs.set(job.id, job); activeJob = job.id; const signal = job.controller.signal; const workDir = sourceStore.tmpPath(sourceId, job.id);
+  let completed = false;
+  (async () => {
+    try {
+      await renderVersion({ takePath: sourceStore.takePath(sourceId, take), steps, outputPath: allocation.path, workDir, referenceProfiles, runFFmpeg, signal, onProgress: (value, message) => update(job, value, message) });
+      const metrics = await quickMetrics(allocation.path, signal);
+      const label = steps.map(item => {
+        const percent = Math.round(item.strength * 100);
+        if (item.type === 'deharsh') return item.mode === 'whistle' ? `Giảm rít ${item.frequency} Hz · ${percent}%` : `Giảm gắt ${percent}%`;
+        if (item.type === 'denoise') return `Lọc nhiễu ${percent}%`;
+        if (item.type === 'matchEq') return `Match EQ ${percent}%`;
+        return `Master ${item.targetLufs} LUFS / TP ${item.truePeak}`;
+      }).join(' + ').slice(0, 180);
+      const updated = await sourceStore.addVersion(sourceId, { id: allocation.versionId, takeId: take.id, label, steps, metrics, file: allocation.relativeFile, createdAt: new Date().toISOString() });
+      job.result = { version: updated.versions.find(item => item.id === allocation.versionId) };
+      job.state = 'done'; job.progress = 100; job.indeterminate = false; job.message = 'Version đã sẵn sàng'; completed = true;
+    } catch (error) { job.state = signal.aborted ? 'cancelled' : 'failed'; job.error = signal.aborted ? 'Đã hủy tác vụ.' : error.message; job.message = job.error; }
+    finally {
+      if (activeJob === job.id) activeJob = null;
+      if (!completed) await rm(allocation.path, { force: true }).catch(() => {});
+      await rm(workDir, { recursive: true, force: true }).catch(() => {});
+    }
+  })();
+  return describe(job);
+}
+
+async function uploadSourceTake(request, response, sourceId) {
+  const type = String(request.headers['content-type'] || '').split(';')[0].toLowerCase();
+  const ext = SOURCE_MIME_EXT[type]; if (!ext) throw new Error('Chỉ nhận file âm thanh MP3, WAV, M4A, FLAC, OGG, AAC hoặc WebM.');
+  const allocation = await sourceStore.allocateTake(sourceId, ext);
+  await mkdir(path.dirname(allocation.path), { recursive: true });
+  const temporary = `${allocation.path}.part`; let size = 0;
+  const limiter = new Transform({ transform(chunk, encoding, callback) { size += chunk.length; if (size > 512 * 1024 * 1024) callback(new Error('File vượt giới hạn 512 MB.')); else callback(null, chunk); } });
+  try {
+    await pipeline(request, limiter, createWriteStream(temporary));
+    if (!size) throw new Error('File rỗng.');
+    await rename(temporary, allocation.path);
+    const name = decodeURIComponent(String(request.headers['x-file-name'] || 'take' + ext)).slice(0, 200);
+    const durationValue = Number(request.headers['x-audio-duration']); const duration = Number.isFinite(durationValue) && durationValue > 0 ? durationValue : null;
+    const take = { id: allocation.takeId, name, file: allocation.relativeFile, type, size, duration, lufs: null, truePeakDb: null, rejected: false, addedAt: new Date().toISOString() };
+    const updated = await sourceStore.addTake(sourceId, take);
+    const saved = updated.takes.find(item => item.id === take.id);
+    json(response, 201, saved);
+  } catch (error) {
+    await rm(temporary, { force: true }).catch(() => {});
+    await rm(allocation.path, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
+async function startReferenceJob(payload) {
+  const name = String(payload.name || '').trim(); if (!name) throw new Error('Hãy đặt tên reference profile.');
+  const mediaIds = payload.mediaIds;
+  if (!Array.isArray(mediaIds) || mediaIds.length < 1 || mediaIds.length > 3 || mediaIds.some(id => !uuid(id))) throw new Error('Cần 1–3 file reference.');
+  const sources = await Promise.all(mediaIds.map(media));
+  if (sources.some(source => !source.type.startsWith('audio/'))) throw new Error('Reference chỉ nhận file âm thanh.');
+  if (activeJob) throw new Error('Đang có tác vụ xử lý. Hãy chờ hoặc hủy tác vụ hiện tại.');
+  const job = { id: randomUUID(), type: 'reference-analyze', state: 'running', progress: 0, message: 'Đang chuẩn bị reference profile', controller: new AbortController() };
+  const workDir = path.join(referencesRoot, 'tmp', job.id); jobs.set(job.id, job); activeJob = job.id; const signal = job.controller.signal;
+  (async () => {
+    try {
+      await mkdir(workDir, { recursive: true });
+      const profile = await analyzeReference({ inputPaths: sources.map(source => source.path), outputDir: workDir, signal, progress: (value, message) => update(job, value, message) });
+      const saved = await referenceStore.create({ ...profile, name: name.slice(0, 120), sources: profile.sources.map((item, index) => ({ name: sources[index]?.name || item.name })) });
+      job.result = { profile: saved }; job.state = 'done'; job.progress = 100; job.indeterminate = false; job.message = 'Reference profile đã sẵn sàng';
+    } catch (error) { job.state = signal.aborted ? 'cancelled' : 'failed'; job.error = signal.aborted ? 'Đã hủy tác vụ.' : error.message; job.message = job.error; }
+    finally { if (activeJob === job.id) activeJob = null; await rm(workDir, { recursive: true, force: true }).catch(() => {}); await removeTemporaryMedia(sources).catch(() => {}); }
+  })();
+  return describe(job);
+}
+
+async function startReferenceCompare(profileId, payload) {
+  const profile = await referenceStore.read(profileId); if (!profile) throw Object.assign(new Error('Không tìm thấy reference profile.'), { status: 404 });
+  const source = await sourceStore.read(payload.sourceId); if (!source) throw Object.assign(new Error('Không tìm thấy Nguồn nhạc.'), { status: 404 });
+  const targetType = payload.targetType === 'version' ? 'version' : 'take'; const target = targetType === 'take' ? source.takes.find(item => item.id === payload.targetId) : source.versions.find(item => item.id === payload.targetId);
+  if (!target) throw new Error('Không tìm thấy take/version để so sánh.');
+  if (activeJob) throw new Error('Đang có tác vụ xử lý. Hãy chờ hoặc hủy tác vụ hiện tại.');
+  const inputPath = targetType === 'take' ? sourceStore.takePath(payload.sourceId, target) : sourceStore.versionPath(payload.sourceId, target);
+  const job = { id: randomUUID(), type: 'reference-compare', state: 'running', progress: 0, message: 'Đang phân tích dải tần target', controller: new AbortController() };
+  const workDir = path.join(referencesRoot, 'tmp', job.id); jobs.set(job.id, job); activeJob = job.id; const signal = job.controller.signal;
+  (async () => {
+    try {
+      const targetProfile = await analyzeReference({ inputPaths: [inputPath], outputDir: workDir, signal, progress: (value, message) => update(job, value, message) });
+      const bands = profile.bands.map((band, index) => { const targetBand = targetProfile.bands[index] || { db: null }; return { center: band.center, refDb: band.db, targetDb: targetBand.db, delta: Number.isFinite(targetBand.db) && Number.isFinite(band.db) ? +(targetBand.db - band.db).toFixed(2) : null }; });
+      const metric = key => Number.isFinite(profile[key]) && Number.isFinite(targetProfile[key]) ? +(targetProfile[key] - profile[key]).toFixed(2) : null;
+      job.result = { profile: { id: profile.id, name: profile.name }, target: { type: targetType, id: target.id, name: target.name || target.label || 'target' }, bands, metrics: { lufs: metric('lufs'), lra: metric('lra'), truePeakDb: metric('truePeakDb'), crestDb: metric('crestDb'), stereoCorrelation: metric('stereoCorrelation') }, targetMetrics: { lufs: targetProfile.lufs, truePeakDb: targetProfile.truePeakDb, crestDb: targetProfile.crestDb, stereoCorrelation: targetProfile.stereoCorrelation }, profileMetrics: { lufs: profile.lufs, truePeakDb: profile.truePeakDb, crestDb: profile.crestDb, stereoCorrelation: profile.stereoCorrelation } };
+      job.state = 'done'; job.progress = 100; job.indeterminate = false; job.message = 'Đã so sánh reference';
+    } catch (error) { job.state = signal.aborted ? 'cancelled' : 'failed'; job.error = signal.aborted ? 'Đã hủy tác vụ.' : error.message; job.message = job.error; }
+    finally { if (activeJob === job.id) activeJob = null; await rm(workDir, { recursive: true, force: true }).catch(() => {}); }
+  })();
+  return describe(job);
+}
+
+async function startSourceSection(sourceId, payload) {
+  const source = await sourceStore.read(sourceId); if (!source) throw Object.assign(new Error('Không tìm thấy Nguồn nhạc.'), { status: 404 });
+  const targetType = payload.targetType === 'version' ? 'version' : 'take'; const target = targetType === 'take' ? source.takes.find(item => item.id === payload.targetId) : source.versions.find(item => item.id === payload.targetId);
+  if (!target) throw new Error('Không tìm thấy take/version cần phân tích section.');
+  if (activeJob) throw new Error('Đang có tác vụ xử lý. Hãy chờ hoặc hủy tác vụ hiện tại.');
+  const inputPath = targetType === 'take' ? sourceStore.takePath(sourceId, target) : sourceStore.versionPath(sourceId, target);
+  const job = { id: randomUUID(), type: 'source-section', state: 'running', progress: 0, message: 'Đang đọc năng lượng theo section', controller: new AbortController() };
+  const workDir = sourceStore.tmpPath(sourceId, job.id); jobs.set(job.id, job); activeJob = job.id; const signal = job.controller.signal;
+  (async () => {
+    try {
+      await mkdir(workDir, { recursive: true }); const result = await analyzeSections({ inputPath, tempPath: path.join(workDir, 'section.f32'), runFFmpeg, signal, onProgress: (value, message) => update(job, value, message) });
+      job.result = { ...result, target: { type: targetType, id: target.id, name: target.name || target.label || 'target' } }; job.state = 'done'; job.progress = 100; job.indeterminate = false; job.message = 'Đã phân tích section';
+    } catch (error) { job.state = signal.aborted ? 'cancelled' : 'failed'; job.error = signal.aborted ? 'Đã hủy tác vụ.' : error.message; job.message = job.error; }
+    finally { if (activeJob === job.id) activeJob = null; await rm(workDir, { recursive: true, force: true }).catch(() => {}); }
+  })();
+  return describe(job);
+}
+
+async function startSourceVocalQc(sourceId, payload) {
+  const source = await sourceStore.read(sourceId); if (!source) throw Object.assign(new Error('Không tìm thấy Nguồn nhạc.'), { status: 404 });
+  const targetType = payload.targetType === 'version' ? 'version' : 'take'; const target = targetType === 'take' ? source.takes.find(item => item.id === payload.targetId) : source.versions.find(item => item.id === payload.targetId);
+  if (!target) throw new Error('Không tìm thấy take/version để QC vocal.');
+  const modelPath = path.join(root, 'models', 'htdemucs-onnx', 'htdemucs_fp16weights.onnx');
+  const modelInfo = await stat(modelPath).catch(() => null);
+  if (!modelInfo || modelInfo.size < 150 * 1024 * 1024) throw new Error('Chưa cài model tách nhạc. Chạy `npm run setup:separation-model` rồi thử lại.');
+  if (activeJob) throw new Error('Đang có tác vụ xử lý. Hãy chờ hoặc hủy tác vụ hiện tại.');
+  const inputPath = targetType === 'take' ? sourceStore.takePath(sourceId, target) : sourceStore.versionPath(sourceId, target);
+  const job = { id: randomUUID(), type: 'source-vocal-qc', state: 'running', progress: 0, message: 'Đang chuẩn bị QC vocal', controller: new AbortController() };
+  const workDir = sourceStore.tmpPath(sourceId, job.id); jobs.set(job.id, job); activeJob = job.id; const signal = job.controller.signal;
+  (async () => {
+    try {
+      await mkdir(workDir, { recursive: true }); const mixPath = path.join(workDir, 'mix.f32');
+      await runFFmpeg(['-y', '-i', inputPath, '-vn', '-ac', '2', '-ar', '44100', '-t', '600', '-f', 'f32le', mixPath], signal);
+      const duration = (await stat(mixPath)).size / (44100 * 2 * 4); if (duration < .1 || duration > 600) throw new Error('File cần dài từ 0,1 giây đến 10 phút.');
+      update(job, 18, 'Đang tách vocal bằng Demucs');
+      const raw = await separateTracks({ inputPath: mixPath, outputDir: workDir, modelPath, keepStems: ['vocals'], provider: payload.provider || 'auto', signal, progress: (value, message) => update(job, 18 + (value || 0) * .55, message || 'Đang tách vocal') });
+      if (!raw.vocals) throw new Error('Demucs không trả về vocal stem.');
+      update(job, 78, 'Đang phân tích sibilance và cao độ');
+      const analysis = await analyzeVocal({ inputPath: raw.vocals, signal });
+      job.result = { ...analysis, target: { type: targetType, id: target.id, name: target.name || target.label || 'target' } };
+      job.state = 'done'; job.progress = 100; job.indeterminate = false; job.message = 'Đã QC vocal';
+    } catch (error) { job.state = signal.aborted ? 'cancelled' : 'failed'; job.error = signal.aborted ? 'Đã hủy tác vụ.' : error.message; job.message = job.error; }
+    finally { if (activeJob === job.id) activeJob = null; await rm(workDir, { recursive: true, force: true }).catch(() => {}); }
+  })();
+  return describe(job);
+}
+
+async function startTakeCompare(sourceId) {
+  const source = await sourceStore.read(sourceId); if (!source) throw Object.assign(new Error('Không tìm thấy Nguồn nhạc.'), { status: 404 });
+  if (source.takes.length < 2) throw new Error('Cần ít nhất 2 take để xếp hạng.');
+  if (source.takes.length > 8) throw new Error('Chỉ so sánh tối đa 8 take.');
+  if (activeJob) throw new Error('Đang có tác vụ xử lý. Hãy chờ hoặc hủy tác vụ hiện tại.');
+  const job = { id: randomUUID(), type: 'source-compare-takes', state: 'running', progress: 0, message: 'Đang chuẩn bị so sánh take', controller: new AbortController() };
+  const workDir = sourceStore.tmpPath(sourceId, job.id); jobs.set(job.id, job); activeJob = job.id; const signal = job.controller.signal;
+  (async () => {
+    try {
+      await mkdir(workDir, { recursive: true });
+      const metrics = [];
+      for (const [index, take] of source.takes.entries()) {
+        const report = [...source.reports].reverse().find(item => item.targetType === 'take' && item.targetId === take.id);
+        let lufs = Number.isFinite(take.lufs) ? take.lufs : null; let truePeakDb = Number.isFinite(take.truePeakDb) ? take.truePeakDb : null; let crestDb = report?.summary?.crestDb ?? null;
+        if (lufs === null || truePeakDb === null || crestDb === null) {
+          update(job, 4 + index / source.takes.length * 8, `Đang đo nhanh take ${index + 1}/${source.takes.length}`);
+          const quick = await quickMetrics(sourceStore.takePath(sourceId, take), signal); lufs ??= quick.lufs; truePeakDb ??= quick.truePeakDb; crestDb ??= quick.crestDb;
+        }
+        metrics.push({ lufs, truePeakDb, crestDb, clippingPercent: report?.summary?.clippingPercent ?? 0, warnings: report?.summary?.warnings ?? 0, danger: report?.summary?.danger ?? 0 });
+      }
+      const results = await compareTakeFiles({ paths: source.takes.map(take => sourceStore.takePath(sourceId, take)), metrics, runFFmpeg, workDir, signal, onProgress: (value, message) => update(job, value, message) });
+      job.result = { referenceTakeId: source.takes[0].id, takes: results.map(item => ({ ...item, id: source.takes[item.index].id, name: source.takes[item.index].name, rejected: source.takes[item.index].rejected })) };
+      job.state = 'done'; job.progress = 100; job.indeterminate = false; job.message = 'Đã xếp hạng take';
+    } catch (error) { job.state = signal.aborted ? 'cancelled' : 'failed'; job.error = signal.aborted ? 'Đã hủy tác vụ.' : error.message; job.message = job.error; }
+    finally { if (activeJob === job.id) activeJob = null; await rm(workDir, { recursive: true, force: true }).catch(() => {}); }
+  })();
+  return describe(job);
+}
+
+export async function handleApi(request, response, url) {
+  if (!url.pathname.startsWith('/api/')) return false;
+  const origin = `http://${request.headers.host}`;
+  if (!/^127\.0\.0\.1:\d+$/.test(request.headers.host || '') && !/^localhost:\d+$/.test(request.headers.host || '')) { json(response, 403, { error: 'Chỉ cho phép truy cập local.' }); return true; }
+  if (request.method !== 'GET' && request.headers.origin && request.headers.origin !== origin) { json(response, 403, { error: 'Origin không hợp lệ.' }); return true; }
+  try {
+    await mkdir(mediaRoot, { recursive: true });
+    if (request.method === 'GET' && url.pathname === '/api/health') {
+      let model = false; let browser = false; let separationModel = false;
+      try { model = (await stat(path.join(modelRoot, 'fp16', 'model.onnx.data'))).size > 600000000; } catch {}
+      try { separationModel = (await stat(path.join(root, 'models', 'htdemucs-onnx', 'htdemucs_fp16weights.onnx'))).size > 150 * 1024 * 1024; } catch {}
+      try { await browserPath(); browser = true; } catch {}
+      const settings = await projectStore.settings();
+      json(response, 200, { ok: true, version: '0.3.0', projectStorage: true, model, separationModel, browser, ffmpeg: Boolean(ffmpeg), engine: 'Omni CTC 300M v2', providers: availableProviders(), defaultProvider: availableProviders().includes(settings.computeProvider) ? settings.computeProvider : 'auto', activeJob: activeJob ? describe(jobs.get(activeJob)) : null });
+    } else if (request.method === 'GET' && url.pathname === '/api/reference-profiles') {
+      json(response, 200, await referenceStore.list());
+    } else if (request.method === 'POST' && url.pathname === '/api/reference-profiles') {
+      const value = await bodyJson(request);
+      try { json(response, 202, await startReferenceJob(value)); }
+      catch (error) { for (const id of Array.isArray(value.mediaIds) ? value.mediaIds : []) if (uuid(id)) await media(id).then(source => removeTemporaryMedia([source])).catch(() => {}); throw error; }
+    } else if (request.method === 'GET' && /^\/api\/reference-profiles\/[a-f0-9-]+$/.test(url.pathname)) {
+      const profile = await referenceStore.read(url.pathname.split('/')[3]); if (!profile) throw Object.assign(new Error('Không tìm thấy reference profile.'), { status: 404 }); json(response, 200, profile);
+    } else if (request.method === 'DELETE' && /^\/api\/reference-profiles\/[a-f0-9-]+$/.test(url.pathname)) {
+      json(response, 200, await referenceStore.delete(url.pathname.split('/')[3]));
+    } else if (request.method === 'POST' && /^\/api\/reference-profiles\/[a-f0-9-]+\/compare$/.test(url.pathname)) {
+      json(response, 202, await startReferenceCompare(url.pathname.split('/')[3], await bodyJson(request)));
+    } else if (request.method === 'GET' && url.pathname === '/api/sources') {
+      json(response, 200, await sourceStore.list());
+    } else if (request.method === 'POST' && url.pathname === '/api/sources') {
+      json(response, 201, await sourceStore.create(await bodyJson(request)));
+    } else if (request.method === 'POST' && /^\/api\/sources\/[a-f0-9-]+\/restore$/.test(url.pathname)) {
+      const value = await bodyJson(request);
+      json(response, 200, await sourceStore.restore(url.pathname.split('/')[3], value.expectedRevision));
+    } else if (request.method === 'GET' && /^\/api\/sources\/[a-f0-9-]+$/.test(url.pathname)) {
+      const id = url.pathname.split('/')[3]; const record = await sourceStore.read(id);
+      if (!record) throw Object.assign(new Error('Không tìm thấy Nguồn nhạc.'), { status: 404 });
+      const summary = await sourceStore.summary(id);
+      json(response, 200, { ...record, ...summary });
+    } else if (request.method === 'PUT' && /^\/api\/sources\/[a-f0-9-]+$/.test(url.pathname)) {
+      const id = url.pathname.split('/')[3]; const value = await bodyJson(request);
+      json(response, 200, await sourceStore.save(id, value.patch || value, value.expectedRevision));
+    } else if (request.method === 'DELETE' && /^\/api\/sources\/[a-f0-9-]+$/.test(url.pathname)) {
+      const id = url.pathname.split('/')[3]; const value = await bodyJson(request);
+      json(response, 200, await sourceStore.delete(id, value.expectedRevision));
+    } else if (request.method === 'POST' && /^\/api\/sources\/[a-f0-9-]+\/takes$/.test(url.pathname)) {
+      await uploadSourceTake(request, response, url.pathname.split('/')[3]); return true;
+    } else if (request.method === 'GET' && /^\/api\/sources\/[a-f0-9-]+\/takes\/[a-f0-9-]+\/audio$/.test(url.pathname)) {
+      const parts = url.pathname.split('/'); const record = await sourceStore.read(parts[3]);
+      const take = record?.takes.find(item => item.id === parts[5]); if (!take) throw Object.assign(new Error('Không tìm thấy take.'), { status: 404 });
+      await serveSourceAudio(request, response, sourceStore.takePath(parts[3], take), take.type); return true;
+    } else if (request.method === 'PATCH' && /^\/api\/sources\/[a-f0-9-]+\/takes\/[a-f0-9-]+$/.test(url.pathname)) {
+      const parts = url.pathname.split('/'); const value = await bodyJson(request);
+      json(response, 200, await sourceStore.patchTake(parts[3], parts[5], value.patch || value, value.expectedRevision));
+    } else if (request.method === 'DELETE' && /^\/api\/sources\/[a-f0-9-]+\/takes\/[a-f0-9-]+$/.test(url.pathname)) {
+      const parts = url.pathname.split('/'); const value = await bodyJson(request);
+      json(response, 200, await sourceStore.deleteTake(parts[3], parts[5], value.expectedRevision));
+    } else if (request.method === 'POST' && /^\/api\/sources\/[a-f0-9-]+\/analyze$/.test(url.pathname)) {
+      const value = await bodyJson(request);
+      json(response, 202, await startSourceAnalyze(url.pathname.split('/')[3], value));
+    } else if (request.method === 'POST' && /^\/api\/sources\/[a-f0-9-]+\/compare-takes$/.test(url.pathname)) {
+      json(response, 202, await startTakeCompare(url.pathname.split('/')[3]));
+    } else if (request.method === 'POST' && /^\/api\/sources\/[a-f0-9-]+\/vocal-qc$/.test(url.pathname)) {
+      json(response, 202, await startSourceVocalQc(url.pathname.split('/')[3], await bodyJson(request)));
+    } else if (request.method === 'POST' && /^\/api\/sources\/[a-f0-9-]+\/sections$/.test(url.pathname)) {
+      json(response, 202, await startSourceSection(url.pathname.split('/')[3], await bodyJson(request)));
+    } else if (request.method === 'GET' && /^\/api\/sources\/[a-f0-9-]+\/reports\/[a-f0-9-]+$/.test(url.pathname)) {
+      const parts = url.pathname.split('/');
+      json(response, 200, await sourceStore.readReport(parts[3], parts[5]));
+    } else if (request.method === 'POST' && /^\/api\/sources\/[a-f0-9-]+\/versions$/.test(url.pathname)) {
+      const value = await bodyJson(request);
+      json(response, 202, await startSourceVersion(url.pathname.split('/')[3], value));
+    } else if (request.method === 'DELETE' && /^\/api\/sources\/[a-f0-9-]+\/versions\/[a-f0-9-]+$/.test(url.pathname)) {
+      const parts = url.pathname.split('/'); const value = await bodyJson(request);
+      json(response, 200, await sourceStore.deleteVersion(parts[3], parts[5], value.expectedRevision));
+    } else if (request.method === 'POST' && /^\/api\/sources\/[a-f0-9-]+\/versions\/[a-f0-9-]+\/approve$/.test(url.pathname)) {
+      const parts = url.pathname.split('/'); const value = await bodyJson(request);
+      json(response, 200, await sourceStore.approve(parts[3], parts[5], value.approved !== false, value.expectedRevision));
+    } else if (request.method === 'GET' && /^\/api\/sources\/[a-f0-9-]+\/versions\/[a-f0-9-]+\/audio$/.test(url.pathname)) {
+      const parts = url.pathname.split('/'); const record = await sourceStore.read(parts[3]);
+      const version = record?.versions.find(item => item.id === parts[5]); if (!version) throw Object.assign(new Error('Không tìm thấy version.'), { status: 404 });
+      await serveSourceAudio(request, response, sourceStore.versionPath(parts[3], version), 'audio/wav'); return true;
+    } else if (request.method === 'POST' && /^\/api\/sources\/[a-f0-9-]+\/adopt$/.test(url.pathname)) {
+      const id = url.pathname.split('/')[3]; const value = await bodyJson(request); const record = await sourceStore.read(id);
+      const version = record?.versions.find(item => item.id === value.versionId); if (!version) throw Object.assign(new Error('Không tìm thấy version để đưa vào dự án.'), { status: 404 });
+      const asset = await adoptVersion({ versionPath: sourceStore.versionPath(id, version), mediaRoot, name: `${record.title} - master.wav` });
+      json(response, 201, asset);
+    } else if (request.method === 'GET' && url.pathname === '/api/projects') {
+      json(response, 200, await projectStore.list());
+    } else if (request.method === 'POST' && url.pathname === '/api/projects') {
+      const value = await bodyJson(request);
+      json(response, 200, await projectStore.save(value.project, value.expectedRevision, ['manual', 'import'].includes(value.reason) ? value.reason : 'auto'));
+    } else if (request.method === 'POST' && url.pathname === '/api/projects/import') {
+      json(response, 201, await receivePackage(request, dataRoot, mediaRoot, projectStore));
+    } else if (request.method === 'GET' && url.pathname === '/api/settings') {
+      json(response, 200, await projectStore.settings());
+    } else if (request.method === 'PUT' && url.pathname === '/api/settings') {
+      json(response, 200, await projectStore.saveSettings(await bodyJson(request)));
+    } else if (request.method === 'GET' && url.pathname === '/api/storage') {
+      json(response, 200, await storageReport({ mediaRoot, jobsRoot, importsRoot, projectStore, jobs, activeJob, sourcesRoot }));
+    } else if (request.method === 'POST' && url.pathname === '/api/storage/clean') {
+      json(response, 200, await cleanStorage(await bodyJson(request), { mediaRoot, jobsRoot, importsRoot, projectStore, jobs, activeJob }));
+    } else if (request.method === 'GET' && /^\/api\/projects\/[a-f0-9-]+$/.test(url.pathname)) {
+      const record = await projectStore.read(url.pathname.split('/')[3]);
+      json(response, record ? 200 : 404, record || { error: 'Không tìm thấy dự án.' });
+    } else if (request.method === 'GET' && /^\/api\/projects\/[a-f0-9-]+\/backups$/.test(url.pathname)) {
+      json(response, 200, { backups: await projectStore.backups(url.pathname.split('/')[3]) });
+    } else if (request.method === 'POST' && /^\/api\/projects\/[a-f0-9-]+\/restore$/.test(url.pathname)) {
+      const value = await bodyJson(request); json(response, 200, await projectStore.restore(url.pathname.split('/')[3], value.revision, value.expectedRevision));
+    } else if (request.method === 'DELETE' && /^\/api\/projects\/[a-f0-9-]+$/.test(url.pathname)) {
+      const id = url.pathname.split('/')[3]; const value = await bodyJson(request);
+      const result = await projectStore.delete(id, value.expectedRevision); packageCache.delete(id); json(response, 200, result);
+    } else if (request.method === 'POST' && /^\/api\/projects\/[a-f0-9-]+\/package-check$/.test(url.pathname)) {
+      const value = await bodyJson(request); const id = url.pathname.split('/')[3]; const record = await projectStore.read(id);
+      if (!record) throw new Error('Không tìm thấy dự án.');
+      if (record.revision !== value.revision) throw Object.assign(new Error('Dự án đã thay đổi. Hãy lưu lại trước khi đóng gói.'), { status: 409, current: record });
+      const bundle = await preparePackage(record, media); packageCache.set(id, { bundle, expires: Date.now() + 60000 });
+      while (packageCache.size > 4) packageCache.delete(packageCache.keys().next().value);
+      json(response, 200, { size: bundle.size, assets: bundle.manifest.assets.length });
+    } else if (request.method === 'GET' && /^\/api\/projects\/[a-f0-9-]+\/package$/.test(url.pathname)) {
+      const id = url.pathname.split('/')[3]; const record = await projectStore.read(id);
+      if (!record) throw new Error('Không tìm thấy dự án.');
+      if (record.revision !== url.searchParams.get('revision')) throw Object.assign(new Error('Dự án đã thay đổi. Hãy đóng gói lại từ bản hiện tại.'), { status: 409, current: record });
+      const cached = packageCache.get(id); const bundle = cached && cached.expires > Date.now() && cached.bundle.revision === record.revision ? cached.bundle : await preparePackage(record, media);
+      await sendPackage(response, bundle);
+    } else if (request.method === 'POST' && url.pathname === '/api/media') {
+      const type = String(request.headers['content-type'] || '').split(';')[0];
+      if (!type.startsWith('audio/') && !['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/svg+xml', 'video/mp4', 'video/webm'].includes(type)) throw new Error('Chỉ nhận file nhạc, ảnh hoặc video nền MP4/WebM.');
+      const id = randomUUID(); const destination = path.join(mediaRoot, id + '.bin'); let size = 0;
+      const limiter = new Transform({ transform(chunk, encoding, callback) { size += chunk.length; if (size > 512 * 1024 * 1024) callback(new Error('File vượt giới hạn 512 MB.')); else callback(null, chunk); } });
+      try { await pipeline(request, limiter, createWriteStream(destination + '.part')); if (!size) throw new Error('File rỗng.'); await rename(destination + '.part', destination); }
+      catch (error) { await rm(destination + '.part', { force: true }); throw error; }
+      const name = decodeURIComponent(String(request.headers['x-file-name'] || 'media')).slice(0, 200);
+      const temporary = request.headers['x-luma-temporary'] === 'true';
+      await writeFile(path.join(mediaRoot, id + '.json'), JSON.stringify({ id, name, type, size, ...(temporary ? { temporary: true } : {}) }));
+      json(response, 201, { id, name, type, size, url: `/api/media/${id}` });
+    } else if (request.method === 'POST' && /^\/api\/media\/[a-f0-9-]+\/extract-audio$/.test(url.pathname)) {
+      if (activeJob) throw new Error('Đang có tác vụ xử lý. Hãy chờ hoặc hủy tác vụ trước khi lấy âm thanh video.');
+      const source = await media(url.pathname.split('/')[3]);
+      if (!['video/mp4', 'video/webm'].includes(source.type)) throw new Error('Chỉ trích âm thanh từ video nền MP4 hoặc WebM.');
+      const id = randomUUID(); const destination = path.join(mediaRoot, id + '.bin'); const temporary = destination + '.part';
+      const signal = AbortSignal.timeout(5 * 60 * 1000);
+      try {
+        await runFFmpeg(['-y', '-i', source.path, '-map', '0:a:0', '-vn', '-sn', '-dn', '-t', '600', '-ac', '2', '-ar', '48000', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-f', 'mp4', temporary], signal);
+        const info = await stat(temporary); if (!info.size) throw new Error('File âm thanh trích ra rỗng.');
+        await rename(temporary, destination);
+        const name = `${source.name.replace(/\.[^.]+$/, '')} (âm thanh).m4a`; const type = 'audio/mp4';
+        await writeFile(path.join(mediaRoot, id + '.json'), JSON.stringify({ id, name, type, size: info.size }));
+        json(response, 201, { id, name, type, size: info.size, url: `/api/media/${id}` });
+      } catch (error) {
+        await rm(temporary, { force: true }); await rm(destination, { force: true });
+        throw new Error(signal.aborted ? 'Trích âm thanh quá lâu. Hãy thử video ngắn hơn.' : 'Video nền không có track âm thanh đọc được.');
+      }
+    } else if (request.method === 'DELETE' && /^\/api\/media\/[a-f0-9-]+$/.test(url.pathname)) {
+      const id = url.pathname.split('/').at(-1); const source = await media(id);
+      if (!source.temporary) throw Object.assign(new Error('Chỉ xóa được file tạm do công cụ âm thanh tải lên.'), { status: 403 });
+      await removeTemporaryMedia([source]); json(response, 200, { removed: true });
+    } else if (request.method === 'GET' && /^\/api\/media\/[a-f0-9-]+$/.test(url.pathname)) {
+      const asset = await media(url.pathname.split('/').at(-1)); const info = await stat(asset.path);
+      const range = request.headers.range?.match(/^bytes=(\d+)-(\d*)$/);
+      const start = range ? Number(range[1]) : 0; const end = range && range[2] ? Math.min(info.size - 1, Number(range[2])) : info.size - 1;
+      if (start > end || start >= info.size) { response.writeHead(416).end(); return true; }
+      response.writeHead(range ? 206 : 200, { 'Content-Type': asset.type, 'Content-Length': end - start + 1, 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:", ...(range ? { 'Content-Range': `bytes ${start}-${end}/${info.size}` } : {}) });
+      createReadStream(asset.path, { start, end }).pipe(response);
+    } else if (request.method === 'POST' && url.pathname === '/api/audio-tools') {
+      const payload = await bodyJson(request);
+      try { json(response, 202, await startAudioTool(payload)); }
+      catch (error) {
+        const ids = payload.tool === 'join' ? payload.sourceIds : [payload.sourceId];
+        if (Array.isArray(ids)) await Promise.all(ids.map(id => uuid(id) ? media(id).then(source => removeTemporaryMedia([source])).catch(() => {}) : Promise.resolve()));
+        throw error;
+      }
+    } else if (request.method === 'POST' && url.pathname === '/api/short') {
+      const payload = await bodyJson(request);
+      try { json(response, 202, await startShortJob(payload)); }
+      catch (error) {
+        if (uuid(payload.sourceId)) await media(payload.sourceId).then(source => removeTemporaryMedia([source])).catch(() => {});
+        throw error;
+      }
+    } else if (request.method === 'POST' && ['/api/align', '/api/export'].includes(url.pathname)) {
+      json(response, 202, await startJob(url.pathname.endsWith('align') ? 'align' : 'export', await bodyJson(request), origin));
+    } else if (request.method === 'GET' && /^\/api\/jobs\/[a-f0-9-]+$/.test(url.pathname)) {
+      const job = jobs.get(url.pathname.split('/').at(-1)); if (!job) throw new Error('Không tìm thấy tác vụ.'); json(response, 200, describe(job));
+    } else if (request.method === 'POST' && /^\/api\/jobs\/[a-f0-9-]+\/cancel$/.test(url.pathname)) {
+      const job = jobs.get(url.pathname.split('/')[3]); if (!job) throw new Error('Không tìm thấy tác vụ.');
+      if (job.state === 'running') { job.message = 'Đang hủy tác vụ…'; job.controller.abort(); } json(response, 200, describe(job));
+    } else if (request.method === 'GET' && /^\/api\/jobs\/[a-f0-9-]+\/download$/.test(url.pathname)) {
+      const job = jobs.get(url.pathname.split('/')[3]);
+      if (job?.type === 'audio-tools' && job.state === 'done') {
+        const file = job.result?.files?.find(item => item.key === url.searchParams.get('file'));
+        if (!file) throw new Error('Không tìm thấy file âm thanh này.');
+        const filename = file.key === 'joined' ? 'joined.wav' : file.key === 'cleaned' ? 'cleaned.wav' : file.key === 'master' ? 'master.wav' : file.key === 'beat' ? 'beat.wav' : `${file.key}.wav`;
+        const outputPath = path.join(jobsRoot, job.id, filename); const info = await stat(outputPath);
+        const range = request.headers.range?.match(/^bytes=(\d+)-(\d*)$/);
+        const start = range ? Number(range[1]) : 0; const end = range && range[2] ? Math.min(info.size - 1, Number(range[2])) : info.size - 1;
+        if (start > end || start >= info.size) { response.writeHead(416).end(); return true; }
+        const preview = url.searchParams.get('preview') === '1';
+        response.writeHead(range ? 206 : 200, { 'Content-Type': file.mime, 'Content-Length': end - start + 1, 'Accept-Ranges': 'bytes', 'Content-Disposition': `${preview ? 'inline' : 'attachment'}; filename="${file.filename}"`, ...(range ? { 'Content-Range': `bytes ${start}-${end}/${info.size}` } : {}) }); createReadStream(outputPath, { start, end }).pipe(response);
+      } else if (job?.type === 'short' && job.state === 'done') {
+        const file = job.result?.files?.find(item => item.key === url.searchParams.get('file'));
+        if (!file) throw new Error('Không tìm thấy short này.');
+        const outputPath = path.join(jobsRoot, job.id, file.filename); const info = await stat(outputPath);
+        const range = request.headers.range?.match(/^bytes=(\d+)-(\d*)$/);
+        const start = range ? Number(range[1]) : 0; const end = range && range[2] ? Math.min(info.size - 1, Number(range[2])) : info.size - 1;
+        if (start > end || start >= info.size) { response.writeHead(416).end(); return true; }
+        const preview = url.searchParams.get('preview') === '1';
+        response.writeHead(range ? 206 : 200, { 'Content-Type': 'video/mp4', 'Content-Length': end - start + 1, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store', 'Content-Disposition': `${preview ? 'inline' : 'attachment'}; filename="${file.filename}"`, ...(range ? { 'Content-Range': `bytes ${start}-${end}/${info.size}` } : {}) }); createReadStream(outputPath, { start, end }).pipe(response);
+      } else {
+        if (job?.state !== 'done' || !job.outputPath) throw new Error('Video chưa sẵn sàng.');
+        const preview = url.searchParams.get('preview') === '1';
+        const info = await stat(job.outputPath); response.writeHead(200, { 'Content-Type': 'video/mp4', 'Content-Length': info.size, 'Content-Disposition': `${preview ? 'inline' : 'attachment'}; filename="Minh-Am-Studio-video.mp4"` }); createReadStream(job.outputPath).pipe(response);
+      }
+    } else json(response, 404, { error: 'Không tìm thấy API.' });
+  } catch (error) { if (!response.headersSent) json(response, error.status || 400, { error: error.message, ...(error.current ? { current: error.current } : {}) }); else response.end(); }
+  return true;
+}
