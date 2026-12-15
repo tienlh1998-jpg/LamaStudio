@@ -14,3 +14,7 @@
 ## Precision tonal restoration
 
 Replayed Đêm Ba Mươi through HTTP and actual stdio MCP. Both decoded outputs match. Preserved source, PoC and isolated replay artifacts. See [TEST-LAMA-001](TEST-LAMA-001-END-TO-END.md).
+
+## v0.4 internal QA checkpoint
+
+Completed the isolated advisor, MCP restart, effect chain, draft, locked transition and long audio/video fixture runs. Follow current status in the internal test execution log.

@@ -32,3 +32,7 @@ Với render_album, `videoPreview: {start, end}` yêu cầu MP4 của khoảng 0
 ## Precision tonal restoration
 
 Pass tonal: true to analyze_audio to collect persistent tonal evidence; get_audio_report returns report.tonal. analyze_filter_safety accepts {steps, sampleRate} and reports the precision filter model. generate_difference_signal accepts {sourceId, versionId, revision, requestId?}, emits an owned job and resolves to a Float32 delta URL and metrics. Join it with the existing validate_effect_chain, render_preview and render_version. The new precisionTonalRepair step has frequency, q, gain, precision (float64), and the usual region/enabled/schemaVersion fields.
+
+## v0.4 internal QA checkpoint
+
+Advisor v2 reports semantic decision, evidence and optional trial steps. The normal chain remains empty. Album render accepts optional Radio target, ceiling and allowlisted EQ/dynamics steps.

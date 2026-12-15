@@ -1,3 +1,4 @@
+import { compileEffect, normalizeSteps } from './effect-registry.mjs';
 import { audioInputArgs } from './audio-format.mjs';
 import { copyFile, mkdir, readFile, readdir, rm, stat, statfs, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
@@ -85,10 +86,35 @@ export class AlbumStore {
       return album;
     });
   }
+  async updateDraft(id, value) {
+    const input = validated(z.strictObject({ revision: z.number().int().positive(),
+      tracks: z.array(z.strictObject({ sourceId: UUID, takeId: UUID })).max(50) }), value);
+    return this.mutate(id, input.revision, async current => {
+      const seen = new Set();
+      const draftTracks = [];
+      for (const item of input.tracks) {
+        if (seen.has(item.takeId)) throw fail(400, 'Duplicate draft take.');
+        seen.add(item.takeId);
+        await guardWorkspacePath(this.dataRoot, this.sourceStore.sourceFile(item.sourceId));
+        await guardWorkspacePath(this.dataRoot, this.sourceStore.backupFile(item.sourceId));
+        const source = await this.sourceStore.read(item.sourceId);
+        const take = source?.takes.find(candidate => candidate.id === item.takeId);
+        if (!take || take.rejected) throw fail(404, 'Draft take is missing or rejected.');
+        draftTracks.push({ ...item, title: source.title, takeName: take.name, sourceRevision: source.revision,
+          lufs: take.lufs ?? null, truePeakDb: take.truePeakDb ?? null });
+      }
+      const album = { ...current, draftTracks, revision: current.revision + 1 };
+      await atomicJson(this.file(id), album);
+      return album;
+    });
+  }
   async lock(id, value) {
     const input = validated(z.strictObject({ revision: z.number().int(), sourceRevision: z.number().int(),
-      sourceId: UUID, versionId: UUID, title: title.optional() }), value);
+      sourceId: UUID, versionId: UUID, title: title.optional(), trackNumber: z.number().int().min(1).max(50).optional() }), value);
     return this.mutate(id, input.revision, async current => {
+      if (input.trackNumber !== undefined && current.tracks.some(track => track.trackNumber === input.trackNumber)) {
+        throw fail(409, 'Track number is already locked.');
+      }
       if (current.tracks.length >= 50) throw fail(429, 'The album supports up to 50 tracks.');
       await guardWorkspacePath(this.dataRoot, this.sourceStore.sourceFile(input.sourceId));
       await guardWorkspacePath(this.dataRoot, this.sourceStore.backupFile(input.sourceId));
@@ -100,6 +126,7 @@ export class AlbumStore {
       if (!version) throw fail(404, 'Approved version not found.');
       const track = { id: randomUUID(), title: input.title ?? source.title, sourceId: source.id,
         sourceRevision: source.revision, takeId: version.takeId, versionId: version.id, metrics: version.metrics,
+        ...(input.trackNumber !== undefined ? { trackNumber: input.trackNumber } : {}),
         ...adjustment.parse({}) };
       const from = this.sourceStore.versionPath(source.id, version);
       const to = this.audio(id, track.id);
@@ -135,8 +162,21 @@ export function albumTimeline(tracks) {
   });
 }
 
-export async function renderAlbum({ album, scope, workDir, outputPath, format, edition, signal, runFFmpeg, progress }) {
+export async function renderAlbum({ album, scope, workDir, outputPath, format, edition, radio, signal, runFFmpeg, progress }) {
+  if (album.tracks.some((track, index) => track.trackNumber !== undefined && track.trackNumber !== index + 1)) {
+    throw fail(409, 'Complete and order the track sequence before rendering an album with reserved track numbers.');
+  }
+  if (album.draftTracks?.length) throw fail(409, 'Resolve the draft roster before exporting locked tracks.');
   if (!album.tracks.length) throw fail(400, 'The album has no locked tracks.');
+  if (radio !== undefined && edition !== 'radio') throw fail(400, 'Radio configuration requires the Radio edition.');
+  const config = edition === 'radio' ? validated(z.strictObject({
+    targetLufs: z.union([z.literal(-23), z.literal(-16), z.literal(-14)]).default(-16),
+    truePeak: z.union([z.literal(-2), z.literal(-1.5), z.literal(-1)]).default(-1.5),
+    steps: z.array(z.unknown()).max(10).default([])
+  }), radio ?? {}) : null;
+  const radioSteps = config?.steps.length ? normalizeSteps(config.steps) : [];
+  const allowedRadio = new Set(['gain', 'highpass', 'lowpass', 'parametricEq', 'lowShelf', 'highShelf', 'compressor', 'limiter', 'deesser']);
+  if (radioSteps.some(step => !allowedRadio.has(step.type))) throw fail(400, 'Invalid effect for Radio Edition.');
   if (!['wav24', 'flac'].includes(format) || !['clean', 'radio'].includes(edition)) throw fail(400, 'Unsupported album format or edition.');
   const encoding = masterFormat(format);
   await mkdir(workDir, { recursive: true });
@@ -194,14 +234,29 @@ export async function renderAlbum({ album, scope, workDir, outputPath, format, e
   await runFFmpeg([...args, '-filter_complex_threads', '1', '-filter_complex', filter.join(';'), '-map', `[${mix}]`,
     '-c:a', ...cleanEncoding.codec, '-metadata', `album=${album.title}`, '-metadata', `artist=${album.artist}`,
     '-f', cleanEncoding.extension, clean], signal, { progressStart: 65, progressEnd: 89, duration: chapters.at(-1).end, onProgress: progress });
-  if (edition === 'radio') {
-    await masterAudio({ inputPath: clean, outputPath, targetLufs: -16, truePeak: -1.5, format, signal });
+  let radioQc;
+  if (config) {
+    const chain = radioSteps.filter(step => step.enabled).map(compileEffect);
+    let inputPath = clean;
+    if (chain.length) {
+      inputPath = path.join(workDir, 'radio-color.wav');
+      await runFFmpeg(['-n', ...audioInputArgs(clean), '-map', '0:a:0', '-af', chain.join(','),
+        '-c:a', 'pcm_f32le', '-rf64', 'auto', '-f', 'wav', inputPath], signal);
+    }
+    radioQc = await masterAudio({ inputPath, outputPath, targetLufs: config.targetLufs, truePeak: config.truePeak, format, signal });
   }
   const qc = await quickMetrics(outputPath, signal);
   const duration = chapters.at(-1).end;
   if (qc.duration === null || Math.abs(qc.duration - duration) > .02) throw fail(422, 'Album duration differs from its chapter timeline.');
   signal.throwIfAborted();
+  const independentCheck = config ? {
+    withinTarget: qc.lufs !== null && qc.truePeakDb !== null &&
+      Math.abs(qc.lufs - config.targetLufs) <= .5 && qc.truePeakDb <= config.truePeak,
+    lufs: qc.lufs,
+    truePeakDb: qc.truePeakDb
+  } : null;
   return { albumId: album.id, revision: album.revision, format, edition, chapters, qc,
+    ...(config ? { radio: { ...config, steps: radioSteps, qc: radioQc, independentCheck } } : {}),
     timelineFrames: chapters.at(-1).endFrame, sampleRate: rate,
     tracks: staged.map(({ id, title, frames, before, after, targetLufs }) => ({ id, title, frames, before, after, targetLufs })) };
 }

@@ -1,3 +1,5 @@
+import { buildPlan } from './advisor.mjs';
+export { buildPlan } from './advisor.mjs';
 import { precisionSafety } from './precision-safety.mjs';
 import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
@@ -240,33 +242,16 @@ export function createMcpService({ dataRoot, sourceStore, projectStore, referenc
         try { output = await entry.pending; }
         catch (error) { if (requests.get(requestId) === entry) requests.delete(requestId); throw error; }
       } else output = await invoke(name, args);
-      log({ tool: name, status: 200, sourceId: args.sourceId, jobId: output.job?.id });
+      await log({ actor: 'local-mcp', tool: name, status: 200, sourceId: args.sourceId, jobId: output.job?.id,
+        input: args, decision: output.plan?.decision, evidence: output.plan?.evidence,
+        result: { job: output.job?.state, versionId: output.job?.result?.version?.id ?? output.versionId,
+          reportId: output.job?.result?.reportId, approved: output.approved } }).catch(error => console.error('Audit write failed:', error.code));
       return { status: 200, output };
     } catch (error) {
       const status = codes[error.status] ? error.status : 500;
-      if (status !== 401) log({ tool: name, status });
+      if (status !== 401) await log({ actor: 'local-mcp', tool: name, status }).catch(error => console.error('Audit write failed:', error.code));
       return { status, output: { code: codes[status] || 'INTERNAL_ERROR',
         error: status === 500 ? 'Local processing service failed.' : error.message } };
     }
   };
-}
-
-export function buildPlan(args, report) {
-  const hum = report.metrics?.hum;
-  const findings = [];
-  const steps = [];
-  for (const tone of (report.tonal?.components ?? []).slice(0, 4)) {
-    findings.push({ evidence: tone, confidence: 'heuristic', alternatives: ['Sustained instrument harmonic', 'A stable tonal artifact'],
-      benefit: 'A narrow trial cut can reduce the measured component.', risk: 'Possible ringing and attenuation of musical material.',
-      listeningCheckpoints: tone.regions.slice(0, 3) });
-    steps.push({ type: 'precisionTonalRepair', frequency: tone.frequency, q: 100, gain: -2 });
-  }
-  if (!steps.length && hum && [50, 60].includes(hum.frequency) && hum.prominence >= 8) {
-    findings.push({ evidence: hum, region: report.coverage?.sampled?.ranges ?? [], confidence: 'heuristic',
-      benefit: 'Reduce energy at the reported mains frequency.', risk: 'May attenuate musical bass harmonics.' });
-    steps.push({ type: 'dehum', frequency: hum.frequency, depth: 6 });
-  }
-  return { schemaVersion: 1, sourceId: args.sourceId, takeId: args.takeId, sourceRevision: args.revision,
-    reportId: args.reportId, intent: args.intent, findings, steps: steps.length ? normalizeSteps(steps) : [],
-    approvalRequired: true, defaultChoice: 'keep-original' };
 }

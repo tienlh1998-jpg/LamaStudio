@@ -20,3 +20,7 @@ Các job trả ID để theo dõi và hủy. Khi gặp FORBIDDEN, kiểm tra c�
 ## Precision tonal restoration
 
 For a narrow-band case, set tonal: true on analyze_audio and retrieve measured evidence with get_audio_report. Treat the origin as unknown; use create_processing_plan, validate_effect_chain and analyze_filter_safety before auditioning. Compare a new immutable version with generate_difference_signal. A delta may include vocal, instruments and phase differences. Keep artistic approval separate and avoid adoption until approved.
+
+## v0.4 internal QA checkpoint
+
+Production sources stay read-only. Track 03 still has no verified lossless WAV for the selected take, with reference ID ac93e1c0-2026-4362-a7e6-a578e627f0fb. No credits or regeneration were used.

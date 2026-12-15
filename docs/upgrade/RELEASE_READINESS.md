@@ -15,7 +15,7 @@
 | Dependency audit | WARNING | Existing ONNX installer tree retains two npm audit findings. No engine upgrade verified with real models. |
 | ONNX runtime CPU and DirectML | PASS | The synthetic Add graph returned the expected value on both providers. Profiler recorded CPUExecutionProvider and DmlExecutionProvider. |
 | Omni CTC and HT-Demucs inference | NOT VERIFIED | Model weights are absent. The synthetic graph validates the runtime path. |
-| Artistic acceptance | BLOCKER | Need the original WAV for Đêm Ba Mươi and the remaining album masters, followed by human listening. |
+| Artistic acceptance | PASS for TEST-LAMA-001; pending for the rest of the album | The user approved the MCP restoration of Đêm Ba Mươi after listening to A/B. The remaining tracks still require listening and approval. |
 | Expanded roadmap | DEFERRED | Optional Python DSP, VST3, local/cloud LLM provider, remote MCP and broader editor integrations. |
 
 No production release is proposed in this checkpoint. Preserve the model and artistic validation gates when deciding whether to promote this branch.
@@ -23,3 +23,7 @@ No production release is proposed in this checkpoint. Preserve the model and art
 ## Precision tonal restoration
 
 Real-file selective restoration passes registry, service and MCP execution. The existing model, dependency and artistic acceptance gates remain. See [TEST-LAMA-001 evidence](TEST-LAMA-001-END-TO-END.md).
+
+## v0.4 internal QA checkpoint
+
+Current internal candidate status is BLOCKED. Refer to the independent handoff and blocker register. The production album remained read-only during this checkpoint.

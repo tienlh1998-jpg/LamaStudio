@@ -1,3 +1,4 @@
+import { measureNativePcm } from './pcm-analysis.mjs';
 import { audioInputArgs } from './audio-format.mjs';
 import { spawn } from 'node:child_process';
 import { mkdir, readFile, rm } from 'node:fs/promises';
@@ -57,7 +58,8 @@ function parseInfo(stderr) {
   const channelMatch = /,\s*(mono|stereo|(\d+)\s+channels|5\.1|7\.1)\b/.exec(audioLine);
   const channelsText = channelMatch?.[1] || '';
   const channels = channelMatch?.[2] ? Number(channelMatch[2]) : channelsText === 'mono' ? 1 : channelsText === 'stereo' ? 2 : channelsText === '5.1' ? 6 : channelsText === '7.1' ? 8 : null;
-  return { duration, sampleRate, channels, channelsText, audioLine };
+  const bitDepth = Number(/pcm_[su](\d+)(?:le|be)/.exec(audioLine)?.[1]) || null;
+  return { duration, sampleRate, channels, channelsText, bitDepth, audioLine };
 }
 
 function parseOverall(stderr) {
@@ -295,9 +297,17 @@ export async function analyzeAudio({ inputPath, outputDir, region, signal, progr
   progress(undefined, 'Đang phân tích toàn file…');
   const offset = region?.start ?? 0;
   const rangeArgs = region ? ['-ss', String(offset), '-t', String(region.end - offset)] : [];
-  const statsArgs = [...rangeArgs, ...audioInputArgs(inputPath), '-vn', '-map', '0:a:0', '-af', 'ebur128=peak=true:framelog=verbose,astats=metadata=0:reset=0,silencedetect=noise=-50dB:d=1', '-f', 'null', '-'];
+  const statsArgs = [...rangeArgs, ...audioInputArgs(inputPath), '-vn', '-map', '0:a:0', '-af', 'ebur128=peak=true:framelog=info,astats=metadata=0:reset=0,silencedetect=noise=-50dB:d=1', '-f', 'null', '-'];
   const silence = silenceAccumulator();
-  const stderr = await runFFmpegCapture(statsArgs, signal, undefined, silence.read);
+  const shortTermBins = new Uint32Array(1401);
+  let shortTermCount = 0;
+  const stderr = await runFFmpegCapture(statsArgs, signal, undefined, line => {
+    silence.read(line);
+    const sample = /\bt:\s*([\d.]+).*?\bS:\s*(-?[\d.]+)\s+I:/.exec(line);
+    if (!sample || Number(sample[1]) < 3 || Number(sample[2]) <= -69.9) return;
+    const bin = Math.round((Number(sample[2]) + 100) * 10);
+    if (bin >= 0 && bin < shortTermBins.length) { shortTermBins[bin]++; shortTermCount++; }
+  });
   const sourceInfo = parseInfo(stderr);
   const sourceDuration = sourceInfo.duration;
   if (region && region.end > sourceDuration) throw Object.assign(new Error('Vùng phân tích vượt thời lượng nguồn.'), { status: 400 });
@@ -363,6 +373,18 @@ export async function analyzeAudio({ inputPath, outputDir, region, signal, progr
     sampled,
     spectrogram: spectrogram ? { start: offset, end: offset + Math.min(duration, SPECTROGRAM_SECONDS) } : null
   };
+  const native = await measureNativePcm(inputPath, { channels: info.channels, bits: info.bitDepth, sampleRate: info.sampleRate, fft, rangeArgs, signal });
+  if (native) {
+    report.metrics.clippingPercent = native.clippingPercent;
+    report.metrics.dcOffset = Math.max(...native.dcOffsetPerChannel.map(Math.abs));
+    report.metrics.dcOffsetPerChannel = native.dcOffsetPerChannel;
+    report.metrics.clipSamplesPerChannel = native.clipSamplesPerChannel;
+    report.metrics.stereoCorrelation = native.stereoCorrelation;
+    report.metrics.stereoBalanceDb = native.stereoBalanceDb;
+    report.spectralBalance = native.spectrum;
+    report.metrics.monoFoldDownRelativeDb = native.monoFoldDownRelativeDb;
+    report.nativePcm = { frames: native.frames, rail: native.rail, bitDepth: info.bitDepth };
+  }
   const measuredUnits = { peakDb: 'dBFS', truePeakDb: 'dBTP', lufs: 'LUFS', lra: 'LU', rmsDb: 'dBFS',
     crestDb: 'dB', dcOffset: 'ratio', silenceTotal: 's', silenceLongest: 's' };
   const estimatedUnits = { noiseFloorDb: 'dBFS', snrDb: 'dB', hfCutoffHz: 'Hz' };
@@ -378,6 +400,24 @@ export async function analyzeAudio({ inputPath, outputDir, region, signal, progr
       ...(full ? {} : { limitation: 'Derived from sampled 48 kHz stereo PCM; may miss events outside the sampled ranges.' })
     }];
   }));
+  if (native) {
+    for (const metric of ['clippingPercent', 'clipSamplesPerChannel', 'dcOffset', 'dcOffsetPerChannel', 'stereoCorrelation', 'stereoBalanceDb', 'monoFoldDownRelativeDb']) {
+      report.provenance[metric] = { classification: report.metrics[metric] === null ? 'UNKNOWN' : 'MEASURED',
+        unit: { clippingPercent: '%', clipSamplesPerChannel: 'samples', stereoBalanceDb: 'dB', monoFoldDownRelativeDb: 'dB' }[metric] ?? 'ratio',
+        method: 'Full native PCM decode, per-channel sample accumulation', ...interval, algorithmVersion: 4 };
+    }
+  }
+  let cumulative = 0;
+  const quantiles = [];
+  for (let i = 0; i < shortTermBins.length && shortTermCount; i++) {
+    cumulative += shortTermBins[i];
+    while (quantiles.length < 3 && cumulative >= Math.ceil(shortTermCount * [.1, .5, .95][quantiles.length])) {
+      quantiles.push(i / 10 - 100);
+    }
+  }
+  report.shortTerm = { classification: shortTermCount ? 'MEASURED' : 'UNKNOWN', frames: shortTermCount,
+    method: 'EBU R128 3-second windows; floor excluded; 0.1 LU histogram', ...interval,
+    p10: quantiles[0] ?? null, median: quantiles[1] ?? null, p95: quantiles[2] ?? null };
   progress(100, 'Đã phân tích xong');
   return report;
 }

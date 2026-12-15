@@ -10,3 +10,7 @@
 ## Precision tonal restoration
 
 Keep ordinary parametricEq at Q ≤20. precisionTonalRepair isolates narrow cuts in an advanced schema (80–8,000 Hz, Q 21–200, −6–0 dB, Float64 internal coefficients). Q=200 is the verified upper target, not a claim that ring tails are inaudible. The conservative gain range limits deep cuts and the render checks Nyquist and stable poles. The region engine retains full wet context then uses existing 10 ms dry/wet boundaries.
+
+## v0.4 internal QA checkpoint
+
+Conservative defaults preserve source and never schedule a trial. Draft decisions do not change locked track state. Radio settings require an explicit selection. A dual-meter disagreement remains visible as a QC issue.

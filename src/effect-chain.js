@@ -150,18 +150,22 @@ export function showEffectChain({ ctx, take, versions, effects, profiles, submit
     panel.textContent = 'Đang đọc số đo…';
     try {
       const { plan } = await advisor(select('intent').value);
-      if (!plan.steps.length) { panel.textContent = 'Chưa có bằng chứng đủ rõ để đề xuất thay đổi. Có thể giữ take gốc.'; return; }
-      panel.textContent = plan.findings.map(({ evidence }) => {
-        const prominence = evidence.prominenceDb ?? evidence.prominence;
-        return `Đỉnh ${evidence.frequency.toFixed(1)} Hz cao hơn nền ${prominence.toFixed(1)} dB.`;
-      }).join(' ') + ' Nguồn âm chưa xác định. Nghe A/B trước khi duyệt.';
+      const decisions = {
+        NO_PROCESSING_REQUIRED: 'Giữ nguyên nguồn', INSUFFICIENT_EVIDENCE: 'Chưa đủ dữ liệu',
+        LISTENING_REVIEW_REQUIRED: 'Cần nghe kiểm tra', TRIAL_RECOMMENDED: 'Có thể nghe bản thử',
+        PROCESSING_RECOMMENDED: 'Có căn cứ cân nhắc xử lý', MANUAL_INTERVENTION_REQUIRED: 'Cần kiểm tra nguồn',
+        UNSUPPORTED_CONDITION: 'Bố trí audio chưa được hỗ trợ'
+      };
+      panel.textContent = `${decisions[plan.decision] ?? plan.decision}. ${plan.reason} ${plan.recommendedNextAction}`;
+      const trial = plan.optionalTrialChain ?? [];
+      if (!trial.length) return;
       const add = document.createElement('button');
       add.type = 'button';
       add.className = 'button quiet small';
-      add.textContent = 'Thêm đề xuất vào chuỗi';
+      add.textContent = 'Thêm bước thử (tùy chọn)';
       add.onclick = () => {
-        if (chain.length + plan.steps.length > 10) { status.textContent = 'Chuỗi tối đa 10 hiệu ứng.'; return; }
-        update(() => { chain.push(...plan.steps); });
+        if (chain.length + trial.length > 10) { status.textContent = 'Chuỗi tối đa 10 hiệu ứng.'; return; }
+        update(() => { chain.push(...trial); });
         add.disabled = true;
       };
       panel.append(' ', add);

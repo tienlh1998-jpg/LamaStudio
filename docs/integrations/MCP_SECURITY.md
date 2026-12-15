@@ -7,3 +7,7 @@
 - Agent gửi yêu cầu duyệt. Người dùng mở Nguồn nhạc và bấm Duyệt master trên đúng version. Trạng thái approved được lưu trong SourceStore. Adoption xác minh lại dưới khóa cập nhật của source.
 - Phạm vi bảo vệ dành cho client MCP và dữ liệu workspace được quản lý bởi ứng dụng. Các tiến trình khác cùng tài khoản Windows có thể có quyền sửa file hay gọi UI trực tiếp. Kiểm tra đường dẫn không cung cấp sandbox hệ điều hành hoặc bảo vệ khỏi tiến trình cục bộ thay file đồng thời.
 - Mã lỗi gồm INVALID_INPUT, UNAUTHORIZED, FORBIDDEN, NOT_FOUND, CONFLICT, INVALID_ASSET, RESOURCE_LIMIT và INTERNAL_ERROR. Kiểm tra trạng thái job sau khi hủy. Đổi revision trước khi thử lại lỗi CONFLICT.
+
+## v0.4 internal QA checkpoint
+
+The local audit records validated MCP paths and selected durable version transitions. Restart validation covers retained records and approvals. Interrupted audit/job reconciliation remains a release blocker.

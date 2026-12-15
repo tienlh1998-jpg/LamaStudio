@@ -38,3 +38,7 @@ Each step can be restricted to a source-coordinate interval with 10 ms linear cr
 ## Precision tonal restoration
 
 The [real-file TEST-LAMA-001 replay](TEST-LAMA-001-END-TO-END.md) passes HTTP and MCP rendering at Q=200, −3 dB. Both replay files are PCM-identical and within 1 LSB of the previous CLI PoC. This verifies the application path. Artistic approval remains separate.
+
+## v0.4 internal QA checkpoint
+
+Current finding is INTERNAL RELEASE CANDIDATE BLOCKED. See the independent QA handoff for the verified scope, evidence and open gates.

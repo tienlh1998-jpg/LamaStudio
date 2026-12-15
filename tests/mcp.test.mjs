@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
@@ -25,7 +25,7 @@ async function freePort() {
   return port;
 }
 
-test('stdio tools use the running audio service and enforce scope, approval and revisions', { timeout: 40000 }, async t => {
+test('stdio tools use the running audio service and enforce scope, approval and revisions', { timeout: 65000 }, async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'lama-mcp-'));
   const store = new SourceStore(root);
   const source = await store.create({ title: 'MCP integration' });
@@ -108,6 +108,10 @@ test('stdio tools use the running audio service and enforce scope, approval and 
   const version = { sourceId: source.id, versionId };
   const committed = (await value('get_source', { sourceId: source.id })).source;
   assert.equal((await value('request_version_approval', version)).approved, false);
+  const uncheckedAdopt = await fetch(`${origin}/api/sources/${source.id}/adopt`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ versionId })
+  });
+  assert.equal(uncheckedAdopt.status, 409);
   const pending = await fetch(`${origin}/api/sources/${source.id}`).then(response => response.json());
   assert.deepEqual(pending.pendingVersionApprovals, [versionId]);
   const adopt = { ...version, revision: committed.revision, requestId: randomUUID() };
@@ -132,6 +136,57 @@ test('stdio tools use the running audio service and enforce scope, approval and 
   assert.deepEqual(radio.result.report.videoPreview, { start: 10, end: 13 });
   assert.equal((await fetch(origin + radio.result.videoPreviewUrl)).headers.get('content-type'), 'video/mp4');
   assert.equal((await fetch(origin + radio.result.audioUrl)).headers.get('content-type'), 'audio/flac');
+  const secondLock = await fetch(`${origin}/api/albums/${album.id}/lock`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ revision: locked.revision, sourceId: source.id, sourceRevision: approved.revision, versionId })
+  });
+  assert.equal(secondLock.status, 201);
+  const pair = await secondLock.json();
+  const transition = await fetch(`${origin}/api/albums/${album.id}/transition`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ revision: pair.revision, beforeId: pair.tracks[0].id, afterId: pair.tracks[1].id })
+  });
+  assert.equal(transition.status, 202);
+  let previewJob = await transition.json();
+  for (let attempt = 0; attempt < 150 && previewJob.state === 'running'; attempt++) {
+    await delay(40);
+    previewJob = await fetch(`${origin}/api/jobs/${previewJob.id}`).then(r => r.json());
+  }
+  assert.equal(previewJob.state, 'done', JSON.stringify(previewJob));
+  for (const clip of previewJob.result.clips) {
+    const response = await fetch(origin + clip.url);
+    assert.equal(response.headers.get('content-type'), 'audio/wav');
+    assert.equal(Buffer.from(await response.arrayBuffer()).toString('ascii', 0, 4), 'RIFF');
+  }
+  const audit = (await readFile(path.join(root, 'audit', 'operations.jsonl'), 'utf8')).trim().split(/\r?\n/).map(JSON.parse);
+  assert.ok(audit.some(event => event.tool === 'render_version' && event.actor === 'local-mcp'));
+  assert.ok(audit.some(event => event.operation === 'render-version' && event.sourceSha256 && event.outputSha256));
+  assert.ok(audit.some(event => event.operation === 'manual-approval' && event.versionId === versionId));
+  await client.close();
+  child.kill();
+  await exited;
+  const restarted = spawn(process.execPath, ['server.mjs'], { env, stdio: 'ignore', windowsHide: true });
+  const restartedExit = once(restarted, 'exit');
+  const newClient = new Client({ name: 'lama-restart-test', version: '1.0.0' });
+  try {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if (await fetch(origin).then(response => response.ok).catch(() => false)) break;
+      assert.ok(attempt < 99);
+      await delay(45);
+    }
+    await newClient.connect(new StdioClientTransport({ command: process.execPath, args: ['backend/mcp-server.mjs'], env }));
+    const afterRestart = await newClient.callTool({ name: 'get_approval_status', arguments: version });
+    assert.equal(afterRestart.structuredContent.approved, true);
+    const persisted = (await readFile(path.join(root, 'audit', 'operations.jsonl'), 'utf8')).trim().split(/\r?\n/).map(JSON.parse);
+    assert.deepEqual(persisted.slice(0, audit.length), audit);
+    assert.equal(persisted.at(-1).tool, 'get_approval_status');
+  } finally {
+    await newClient.close().catch(() => {});
+    restarted.kill();
+    await restartedExit;
+  }
+
+
 });
 
 test('workspace path validation rejects traversal and Windows directory junctions', async t => {

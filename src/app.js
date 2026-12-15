@@ -108,6 +108,7 @@ function sidebar() {
 function sourceContext() {
   return {
     app, sidebar: sidebar(), toast, modal,
+    isSourceView: (target, id) => page === target && (target !== 'source' || currentSourceId === id),
     navigate: (target, id = '') => {
       if (target === 'sources') { page = 'sources'; currentSourceId = ''; renderSourcesPage(sourceContext()); }
       else if (target === 'source' && id) { page = 'source'; currentSourceId = id; openSourceSet(id, sourceContext()); }

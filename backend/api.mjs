@@ -1,9 +1,10 @@
+import { createAuditLog, audioChecksum } from './audit-log.mjs';
 import { renderDifference } from './difference-monitor.mjs';
 import { precisionSafety } from './precision-safety.mjs';
 import { detectPersistentTones } from './tonal-detection.mjs';
 import { audioInputArgs, audioOutputArgs } from './audio-format.mjs';
 import { AlbumStore, renderAlbum, renderAlbumVideo } from './album-studio.mjs';
-import { buildPlan, createMcpService } from './mcp-service.mjs';
+import { buildPlan, createMcpService, guardWorkspacePath } from './mcp-service.mjs';
 import { effectSchemas } from './effect-registry.mjs';
 import { mkdir, readFile, writeFile, stat, rm, rename } from 'node:fs/promises';
 import { createReadStream, createWriteStream } from 'node:fs';
@@ -46,6 +47,7 @@ const packageCache = new Map();
 const modelRoot = path.join(root, 'models', 'omni-300m');
 const jobs = new Map();
 const approvalRequests = new Map();
+const audit = createAuditLog(dataRoot);
 const uuid = value => /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value);
 let activeJob;
 
@@ -59,7 +61,7 @@ const mcpService = createMcpService({
       capabilities: { flac: ffmpeg.encoders.includes('flac'), albumVideo: ffmpeg.encoders.includes('libx264') && ffmpeg.filters.includes('ass') } };
   },
   adopt: (versionPath, title) => adoptVersion({ versionPath, mediaRoot, name: `${title} - master.wav` }),
-  log: event => console.info(JSON.stringify({ event: 'mcp', time: new Date().toISOString(), ...event }))
+  log: audit
 });
 
 function json(response, status, value) { response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); response.end(JSON.stringify(value)); }
@@ -302,6 +304,49 @@ function serveSourceAudio(request, response, filename, type) {
   });
 }
 
+async function startAlbumTransition(id, payload) {
+  const album = await albumStore.read(id);
+  if (album.revision !== payload.revision) throw Object.assign(new Error('Album revision conflict.'), { status: 409 });
+  const index = album.tracks.findIndex(track => track.id === payload.beforeId);
+  if (index < 0 || album.tracks[index + 1]?.id !== payload.afterId) {
+    throw Object.assign(new Error('Choose adjacent locked tracks.'), { status: 400 });
+  }
+  if (activeJob) throw Object.assign(new Error('Another processing job is active.'), { status: 409 });
+  const job = { id: randomUUID(), type: 'album-transition', state: 'running', progress: 0,
+    message: 'Đang trích đoạn nghe', controller: new AbortController() };
+  const signal = job.controller.signal;
+  const folder = path.join(jobsRoot, job.id);
+  const pair = album.tracks.slice(index, index + 2);
+  jobs.set(job.id, job);
+  activeJob = job.id;
+  (async () => {
+    try {
+      await mkdir(folder, { recursive: true });
+      const clips = [];
+      for (const [side, track] of pair.entries()) {
+        const name = side ? 'head.wav' : 'tail.wav';
+        const clip = path.join(folder, name);
+        const input = albumStore.audio(id, track.id);
+        const measured = await quickMetrics(input, signal);
+        const seconds = Math.min(24, measured.duration);
+        if (!seconds || seconds <= 0) throw new Error('Audio duration unavailable.');
+        await runFFmpeg(['-n', ...(side ? [] : ['-sseof', String(-seconds)]), ...audioInputArgs(input),
+          '-map', '0:a:0', '-vn', '-t', String(seconds), '-ar', '48000', '-ac', '2', ...audioOutputArgs('wavFloat32'), clip], signal);
+        clips.push({ trackId: track.id, title: track.title, lufs: measured.lufs, url: `/api/jobs/${job.id}/transition/${name}` });
+        update(job, (side + 1) * 45, 'Đang chuẩn bị nghe chuyển bài');
+      }
+      signal.throwIfAborted();
+      job.result = { revision: album.revision, clips };
+      job.state = 'done'; job.progress = 100; job.message = 'Sẵn sàng nghe thử';
+    } catch (error) {
+      job.state = signal.aborted ? 'cancelled' : 'failed';
+      job.error = error.message; job.message = job.error;
+      await rm(folder, { recursive: true, force: true }).catch(() => {});
+    } finally { if (activeJob === job.id) activeJob = null; }
+  })();
+  return describe(job);
+}
+
 async function startAlbumRender(id, payload) {
   const album = await albumStore.read(id);
   if (album.revision !== payload.revision) throw Object.assign(new Error('Album revision conflict.'), { status: 409 });
@@ -329,7 +374,7 @@ async function startAlbumRender(id, payload) {
   (async () => {
     try {
       const report = await renderAlbum({ album, scope: albumStore, workDir, outputPath: path.join(folder, filename),
-        format, edition, signal, runFFmpeg, progress: (value, message) => update(job, value, message) });
+        format, edition, radio: payload.radio, signal, runFFmpeg, progress: (value, message) => update(job, value, message) });
       if (clip && clip.end > report.chapters.at(-1).end + .001) throw Object.assign(new Error('Đoạn MP4 vượt thời lượng album.'), { status: 400 });
       if (payload.video === true) {
         await renderAlbumVideo({ album, report, audioPath: path.join(folder, filename), workDir,
@@ -517,7 +562,16 @@ async function startSourceVersion(sourceId, payload) {
         if (item.type === 'loudnorm') return `Master ${item.targetLufs} LUFS / TP ${item.truePeak}`;
         return item.type;
       }).join(' + ').slice(0, 180) || 'Bypass';
-      const updated = await sourceStore.addVersion(sourceId, { id: allocation.versionId, takeId: take.id, label, steps, metrics, file: allocation.relativeFile, createdAt: new Date().toISOString() }, payload.revision);
+      const provenance = {
+        sourceSha256: await audioChecksum(takePath), outputSha256: await audioChecksum(allocation.path),
+        engine: (await ffmpegCapabilities()).version, inputRevision: record.revision, jobId: job.id
+      };
+      signal.throwIfAborted();
+      const updated = await sourceStore.addVersion(sourceId, { provenance, id: allocation.versionId, takeId: take.id, label, steps, metrics, file: allocation.relativeFile, createdAt: new Date().toISOString() }, payload.revision);
+      completed = true;
+      await audit({ actor: 'processing-service', operation: 'render-version', sourceId, takeId: take.id,
+        versionId: allocation.versionId, steps, metrics, result: 'done', ...provenance })
+        .catch(error => console.error('Audit write failed:', error.code));
       job.result = { version: updated.versions.find(item => item.id === allocation.versionId) };
       job.state = 'done'; job.progress = 100; job.indeterminate = false; job.message = 'Version đã sẵn sàng'; completed = true;
     } catch (error) { job.state = signal.aborted ? 'cancelled' : 'failed'; job.error = signal.aborted ? 'Đã hủy tác vụ.' : error.message; job.message = job.error; }
@@ -699,8 +753,19 @@ export async function handleApi(request, response, url) {
       json(response, 201, await albumStore.create(await bodyJson(request)));
     } else if (request.method === 'PATCH' && /^\/api\/albums\/[a-f0-9-]+$/.test(url.pathname)) {
       json(response, 200, await albumStore.update(url.pathname.split('/')[3], await bodyJson(request)));
+    } else if (request.method === 'GET' && /^\/api\/albums\/[a-f0-9-]+\/tracks\/[a-f0-9-]+\/audio$/.test(url.pathname)) {
+      const [, , , id, , trackId] = url.pathname.split('/');
+      const album = await albumStore.read(id);
+      if (!album.tracks.some(track => track.id === trackId)) throw Object.assign(new Error('Locked track not found.'), { status: 404 });
+      const filename = albumStore.audio(id, trackId);
+      await guardWorkspacePath(dataRoot, filename);
+      await serveSourceAudio(request, response, filename, 'audio/wav'); return true;
+    } else if (request.method === 'POST' && /^\/api\/albums\/[a-f0-9-]+\/draft$/.test(url.pathname)) {
+      json(response, 200, await albumStore.updateDraft(url.pathname.split('/')[3], await bodyJson(request)));
     } else if (request.method === 'POST' && /^\/api\/albums\/[a-f0-9-]+\/lock$/.test(url.pathname)) {
       json(response, 201, await albumStore.lock(url.pathname.split('/')[3], await bodyJson(request)));
+    } else if (request.method === 'POST' && /^\/api\/albums\/[a-f0-9-]+\/transition$/.test(url.pathname)) {
+      json(response, 202, await startAlbumTransition(url.pathname.split('/')[3], await bodyJson(request)));
     } else if (request.method === 'POST' && /^\/api\/albums\/[a-f0-9-]+\/render$/.test(url.pathname)) {
       json(response, 202, await startAlbumRender(url.pathname.split('/')[3], await bodyJson(request)));
     } else if (request.method === 'POST' && url.pathname === '/api/effects/precision-safety') {
@@ -787,15 +852,28 @@ export async function handleApi(request, response, url) {
       const parts = url.pathname.split('/'); const value = await bodyJson(request);
       const approved = await sourceStore.approve(parts[3], parts[5], value.approved !== false, value.expectedRevision);
       approvalRequests.delete(`${parts[3]}/${parts[5]}`);
+      await audit({ actor: 'local-ui', operation: 'manual-approval', sourceId: parts[3], versionId: parts[5],
+        inputRevision: value.expectedRevision, outputRevision: approved.revision, approved: value.approved !== false })
+        .catch(error => console.error('Audit write failed:', error.code));
       json(response, 200, approved);
     } else if (request.method === 'GET' && /^\/api\/sources\/[a-f0-9-]+\/versions\/[a-f0-9-]+\/audio$/.test(url.pathname)) {
       const parts = url.pathname.split('/'); const record = await sourceStore.read(parts[3]);
       const version = record?.versions.find(item => item.id === parts[5]); if (!version) throw Object.assign(new Error('Không tìm thấy version.'), { status: 404 });
       await serveSourceAudio(request, response, sourceStore.versionPath(parts[3], version), 'audio/wav'); return true;
     } else if (request.method === 'POST' && /^\/api\/sources\/[a-f0-9-]+\/adopt$/.test(url.pathname)) {
-      const id = url.pathname.split('/')[3]; const value = await bodyJson(request); const record = await sourceStore.read(id);
-      const version = record?.versions.find(item => item.id === value.versionId); if (!version) throw Object.assign(new Error('Không tìm thấy version để đưa vào dự án.'), { status: 404 });
-      const asset = await adoptVersion({ versionPath: sourceStore.versionPath(id, version), mediaRoot, name: `${record.title} - master.wav` });
+      const id = url.pathname.split('/')[3];
+      const { versionId, expectedRevision } = await bodyJson(request);
+      const asset = await sourceStore.serialize(id, async () => {
+        const record = await sourceStore.read(id);
+        const version = record?.versions.find(item => item.id === versionId);
+        if (!version) throw Object.assign(new Error('Không tìm thấy version để đưa vào dự án.'), { status: 404 });
+        if (record.approvedVersionId !== versionId || (expectedRevision !== undefined && expectedRevision !== record.revision)) {
+          throw Object.assign(new Error('Cần duyệt đúng version hiện tại trước khi đưa vào dự án.'), { status: 409 });
+        }
+        return adoptVersion({ versionPath: sourceStore.versionPath(id, version), mediaRoot, name: `${record.title} - master.wav` });
+      });
+      await audit({ actor: 'local-ui', operation: 'adopt-approved-version', sourceId: id, versionId, assetId: asset.id })
+        .catch(error => console.error('Audit write failed:', error.code));
       json(response, 201, asset);
     } else if (request.method === 'GET' && url.pathname === '/api/projects') {
       json(response, 200, await projectStore.list());
@@ -915,6 +993,11 @@ export async function handleApi(request, response, url) {
       const job = jobs.get(id);
       if (job?.type !== 'source-difference' || job.state !== 'done') throw Object.assign(new Error('Difference unavailable.'), { status: 404 });
       await serveSourceAudio(request, response, path.join(jobsRoot, id, 'difference.wav'), 'audio/wav'); return true;
+    } else if (request.method === 'GET' && /^\/api\/jobs\/[a-f0-9-]+\/transition\/(head|tail)\.wav$/.test(url.pathname)) {
+      const id = url.pathname.split('/')[3];
+      const job = jobs.get(id);
+      if (job?.type !== 'album-transition' || job.state !== 'done') throw Object.assign(new Error('Preview unavailable.'), { status: 404 });
+      await serveSourceAudio(request, response, path.join(jobsRoot, id, url.pathname.endsWith('head.wav') ? 'head.wav' : 'tail.wav'), 'audio/wav'); return true;
     } else if (request.method === 'GET' && /^\/api\/jobs\/[a-f0-9-]+\/source-preview\/(original|processed)$/.test(url.pathname)) {
       const [, , , jobId, , variant] = url.pathname.split('/');
       const job = jobs.get(jobId);

@@ -18,3 +18,7 @@
 ## Precision tonal restoration
 
 Precision restoration has a separate validated high-Q effect, bounded tonal scan and a source-minus-version monitor. TEST-LAMA-001 passes the backend and stdio renders. Artistic approval is pending.
+
+## v0.4 internal QA checkpoint
+
+Verified through fixtures: Advisor decisions, native signal stats, transition for locked tracks, draft roster render guard, isolated Radio chain, WAV and MP4 exports. Partial: jobs after restart, cross-track profile, mastering QC, legacy model and accessibility coverage.

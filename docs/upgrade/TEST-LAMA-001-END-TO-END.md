@@ -7,7 +7,7 @@
 | Backend render | PASS | HTTP job `46befaa1-5e96-4699-94fb-32d25314e784`, version `b33f6f49-800f-4909-9faf-34f1f9d139f2`. |
 | MCP execution | PASS | Real stdio client and service. Render job `957300c2-62f9-4bca-8fa2-f97299f9f42c`, version `b7b2e138-9d02-43dc-a2f8-9ddb46eda795`. |
 | Restoration Advisor | PASS | The rule-based service returned evidence, alternative explanations and a conservative Q=100 / −2 dB proposal. The explicit Q=200 / −3 dB chain was a separate replay of the prior experiment. |
-| Human artistic acceptance | NOT VERIFIED | MCP returned requires_manual_approval. No adoption. Review assets and isolated source/version metadata are retained. In-memory approval requests must be requested again if reopening the application. |
+| Human artistic acceptance | PASS | On 2026-12-15 the user listened to A/B and approved MCP version `b7b2e138-9d02-43dc-a2f8-9ddb46eda795`. Approval is persisted in the isolated SourceStore. No adoption or album insertion. |
 
 ## Evidence
 
@@ -26,3 +26,9 @@ The analyzer's spectral estimates cover 20–1,900 Hz after resampling for analy
 Run `node tools/replay-tonal-restoration.mjs <source-wav> <new-output-directory> <expected-sha256>` from the repository. The tool keeps a separate workspace and emits an execution ledger. Review output files in the existing playback page or in the isolated workspace. No album actions are required.
 
 Full regression suite passed 48/48. The two leveled preview copies each contain 672,000 frames per channel and align at lag 0 with the 74–88 second source interval.
+
+The acceptance receipt is stored in `exports/dem-ba-muoi-v61-review/replay-verified/artistic-acceptance.json`. Source WAV and PoC hashes were verified before and after recording approval.
+
+## Album inclusion after artistic approval
+
+The user subsequently authorized locking the approved MCP version as Track 04 in Minh Âm Radio Vol.01 – Tết Hồi Đó. LamaStudio created the album record in the default local data store and retained the exact version ID and SHA-256. Only Track 04 is currently locked. No album mastering or export was started. The lock receipt is `exports/dem-ba-muoi-v61-review/replay-verified/album-track-04-lock.json`.

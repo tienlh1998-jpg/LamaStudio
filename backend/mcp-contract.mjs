@@ -25,6 +25,8 @@ export const tools = {
   get_album: ['Read a locked album and track settings.', { albumId: assetId }],
   render_album: ['Render a locked album revision and return chapters and QC as a job.', {
     albumId: assetId, revision, format: z.enum(['wav24', 'flac']), edition: z.enum(['clean', 'radio']),
+    radio: z.strictObject({ targetLufs: z.union([z.literal(-23), z.literal(-16), z.literal(-14)]).optional(),
+      truePeak: z.union([z.literal(-2), z.literal(-1.5), z.literal(-1)]).optional(), steps: steps.optional() }).optional(),
     video: z.boolean().optional(), videoPreview: region.optional(), requestId: assetId.optional()
   }],
   list_projects: ['List allowed projects.', {}],

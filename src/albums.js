@@ -1,3 +1,5 @@
+import { effectPresetKey } from './effect-chain.js';
+import { openTransitionPreview } from './album-transition.js';
 import { api, performJob, uploadMedia } from './workflow.js';
 import { escape, time } from './ui-format.js';
 
@@ -41,15 +43,25 @@ export async function renderAlbums({ app, sidebar, toast, isActive }) {
       return;
     }
     const numeric = (track, name, label) => `<label class="control-label">${label} (s)<input data-field="${name}" type="number" min="0" max="30" step="0.01" value="${track[name]}" required></label>`;
-    panel.innerHTML = `<form class="source-process-form" data-album-form>
+    panel.innerHTML = `<details class="source-process-form"><summary>Danh sách take nháp</summary>
+      <ol>${(selected.draftTracks ?? []).map((track, index) => `<li>${escape(track.title)} · ${escape(track.takeName)}
+        · ${fixed(track.lufs, ' LUFS')} · ${fixed(track.truePeakDb, ' dBTP')}
+        <button type="button" data-draft-remove="${index}">Bỏ khỏi nháp</button></li>`).join('')}</ol>
+      <label class="control-label">Nguồn<select data-draft-source><option value="">Chọn nguồn</option>
+        ${sources.map(source => `<option value="${escape(source.id)}">${escape(source.title)}</option>`).join('')}</select></label>
+      <label class="control-label">Take<select data-draft-take disabled></select></label>
+      <button type="button" data-draft-add disabled>Thêm take nháp</button>
+      <p>Danh sách nháp dành cho QC. Hoàn thiện danh sách version khóa trước khi xuất.</p></details><form class="source-process-form" data-album-form>
       <div class="source-form-row"><label class="control-label">Tên album<input name="title" required maxlength="160" value="${escape(selected.title)}"></label>
       <label class="control-label">Nghệ sĩ<input name="artist" maxlength="160" value="${escape(selected.artist)}"></label></div>
       <div data-album-tracks>${selected.tracks.map((track, index) => `<fieldset class="source-note" data-track="${escape(track.id)}">
-        <legend>Bài ${index + 1} · Version đã khóa</legend>
+        <legend>Bài ${track.trackNumber === undefined ? index + 1 : String(track.trackNumber).padStart(2, '0')} · Version đã khóa</legend>
         <div class="source-form-row"><label class="control-label">Tên bài<input data-field="title" required maxlength="160" value="${escape(track.title)}"></label>
         <span>${fixed(track.metrics?.lufs, ' LUFS')} · ${fixed(track.metrics?.truePeakDb, ' dBTP')}</span>
         <button type="button" class="button quiet small" data-album-move="-1" aria-label="Đưa bài lên">↑</button>
         <button type="button" class="button quiet small" data-album-move="1" aria-label="Đưa bài xuống">↓</button>
+        ${index < selected.tracks.length - 1 ? `<button type="button" class="button quiet small" data-transition-before="${escape(track.id)}">Nghe chuyển sang bài sau</button>` : ''}
+        <a class="button quiet small" download="${escape(track.title)}.wav" href="${endpoints(`/tracks/${track.id}/audio`)}">Tải WAV đã khóa</a>
         <button type="button" class="button quiet small" data-album-remove>Bỏ khỏi danh sách</button></div>
         <div class="source-form-row">${numeric(track, 'fadeIn', 'Fade vào')}${numeric(track, 'fadeOut', 'Fade ra')}${numeric(track, 'gap', 'Khoảng nghỉ sau bài')}${numeric(track, 'crossfade', 'Chồng với bài sau')}
         <label class="control-label">Loudness của bài<select data-field="targetLufs"><option value="">Giữ loudness</option>${[-23, -16, -14].map(level => `<option value="${level}" ${track.targetLufs === level ? 'selected' : ''}>${level} LUFS</option>`).join('')}</select></label></div>
@@ -58,14 +70,37 @@ export async function renderAlbums({ app, sidebar, toast, isActive }) {
       <section class="source-process-form"><div class="source-form-row"><label class="control-label">Master đã duyệt<select data-album-source>${approved.map(source => `<option value="${escape(source.id)}">${escape(source.title)}</option>`).join('')}</select></label>
       <button class="button quiet" data-album-lock ${approved.length ? '' : 'disabled'}>Thêm bản đã khóa</button></div>
       <div class="source-form-row">
-      <label class="control-label">Phiên bản<select data-album-edition><option value="clean">Clean Master</option><option value="radio">Radio Edition · -16 LUFS</option></select></label>
+      <label class="control-label">Phiên bản<select data-album-edition><option value="clean">Clean Master</option><option value="radio">Radio Edition</option></select></label>
+      <details><summary>Tùy chọn Radio Edition</summary>
+      <label class="control-label">Loudness<select data-radio-level><option>-16</option><option>-14</option><option>-23</option></select></label>
+      <label class="control-label">Trần dBTP<select data-radio-peak><option>-1.5</option><option>-1</option><option>-2</option></select></label>
+      <label><input type="checkbox" data-radio-preset> Dùng preset EQ/dynamics đã lưu trong Chuỗi hiệu ứng</label></details>
       <label class="control-label">Định dạng<select data-album-format><option value="flac">FLAC 24-bit</option><option value="wav24">WAV 24-bit</option></select></label>
       <label><input type="checkbox" data-album-video> Video đầy đủ 1080p</label><label><input type="checkbox" data-album-preview> Preview MP4</label>
       <label class="control-label">Preview từ (giây)<input type="number" min="0" step="0.01" value="0" data-album-preview-start></label>
       <label class="control-label">Preview đến (giây)<input type="number" min="0.5" step="0.01" value="15" data-album-preview-end></label><label class="control-label">Ảnh nền video<input type="file" accept="image/png,image/jpeg,image/webp" data-album-background></label>
-      <button class="button primary" data-album-render ${selected.tracks.length ? '' : 'disabled'}>Xuất album</button></div>
+      <button class="button primary" data-album-render ${selected.tracks.length && !selected.draftTracks?.length ? '' : 'disabled'}>Xuất album</button></div>
       <div data-album-result aria-live="polite"></div></section>`;
   }
+
+  panel.onchange = async event => {
+    if (!event.target.matches('[data-draft-source]')) return;
+    const input = event.target;
+    const id = input.value;
+    const take = panel.querySelector('[data-draft-take]');
+    const add = panel.querySelector('[data-draft-add]');
+    take.disabled = true; add.disabled = true; take.replaceChildren();
+    if (!id) return;
+    try {
+      const source = await api(`/api/sources/${id}`);
+      if (!take.isConnected || input.value !== id) return;
+      for (const item of source.takes.filter(item => !item.rejected)) {
+        const option = document.createElement('option');
+        option.value = item.id; option.textContent = item.name; take.append(option);
+      }
+      take.disabled = add.disabled = take.options.length === 0;
+    } catch (error) { toast(error.message); }
+  };
 
   function edit() {
     const form = panel.querySelector('[data-album-form]');
@@ -118,6 +153,27 @@ export async function renderAlbums({ app, sidebar, toast, isActive }) {
       }
       return;
     }
+    const draft = event.target.closest('[data-draft-add], [data-draft-remove]');
+    if (draft) {
+      const tracks = (selected.draftTracks ?? []).map(({ sourceId, takeId }) => ({ sourceId, takeId }));
+      if (draft.hasAttribute('data-draft-remove')) tracks.splice(Number(draft.dataset.draftRemove), 1);
+      else tracks.push({ sourceId: panel.querySelector('[data-draft-source]').value, takeId: panel.querySelector('[data-draft-take]').value });
+      draft.disabled = true;
+      try { store(await send(endpoints('/draft'), { revision: selected.revision, tracks })); }
+      catch (error) { toast(error.message); draft.disabled = false; }
+      return;
+    }
+    const preview = event.target.closest('[data-transition-before]');
+    if (preview) {
+      const index = selected.tracks.findIndex(track => track.id === preview.dataset.transitionBefore);
+      const before = selected.tracks[index], after = selected.tracks[index + 1];
+      if (!before || !after) return;
+      const albumId = selected.id, revision = selected.revision;
+      const job = await performJob('album-transition', { endpoint: endpoints('/transition'), revision,
+        beforeId: before.id, afterId: after.id });
+      if (job?.state === 'done' && isActive()) openTransitionPreview({ ...job.result, albumId, before, after, escape });
+      return;
+    }
     const move = event.target.closest('[data-album-move]');
     const remove = event.target.closest('[data-album-remove]');
     if (move || remove) {
@@ -143,6 +199,14 @@ export async function renderAlbums({ app, sidebar, toast, isActive }) {
         const format = panel.querySelector('[data-album-format]').value;
         const edition = panel.querySelector('[data-album-edition]').value;
         const video = panel.querySelector('[data-album-video]').checked;
+        let radio;
+        if (edition === 'radio') {
+          radio = { targetLufs: Number(panel.querySelector('[data-radio-level]').value), truePeak: Number(panel.querySelector('[data-radio-peak]').value) };
+          if (panel.querySelector('[data-radio-preset]').checked) {
+            radio.steps = JSON.parse(localStorage.getItem(effectPresetKey) || 'null');
+            if (!Array.isArray(radio.steps) || !radio.steps.length) throw new Error('Lưu preset EQ/dynamics trước khi xuất Radio Edition.');
+          }
+        }
         selected = album;
         records = records.map(record => record.id === album.id ? album : record);
         const videoPreview = panel.querySelector('[data-album-preview]').checked ? {
@@ -153,7 +217,7 @@ export async function renderAlbums({ app, sidebar, toast, isActive }) {
         const cover = coverFile ? await uploadMedia(coverFile, { temporary: true }) : null;
         let job;
         try {
-          job = await performJob('album-render', { endpoint: endpoints('/render'), revision: album.revision, edition, format, video, videoPreview, backgroundAssetId: cover?.id });
+          job = await performJob('album-render', { endpoint: endpoints('/render'), revision: album.revision, edition, format, radio, video, videoPreview, backgroundAssetId: cover?.id });
         } finally {
           if (cover) await api(`/api/media/${cover.id}`, { method: 'DELETE' }).catch(() => {});
         }
@@ -161,6 +225,8 @@ export async function renderAlbums({ app, sidebar, toast, isActive }) {
         const { report, audioUrl, reportUrl, videoUrl, videoPreviewUrl, extension } = job.result;
         panel.querySelector('[data-album-result]').innerHTML = `<h2>${edition === 'radio' ? 'Radio Edition' : 'Clean Master'}</h2>
           <p>${fixed(report.qc.lufs, ' LUFS')} · ${fixed(report.qc.truePeakDb, ' dBTP')} · ${time(report.qc.duration)}</p>
+          ${report.radio && (!report.radio.qc.withinTarget || !report.radio.independentCheck.withinTarget)
+            ? '<p role="status">QC Radio Edition chưa đạt mục tiêu ở ít nhất một phép đo. Xem báo cáo trước khi duyệt.</p>' : ''}
           <audio controls preload="metadata" src="${escape(audioUrl)}"></audio>
           <p><a class="button quiet" download="album.${escape(extension)}" href="${escape(audioUrl)}">Tải audio</a>
           <a class="button quiet" download="album-qc.json" href="${escape(reportUrl)}">Tải chapters và QC</a>

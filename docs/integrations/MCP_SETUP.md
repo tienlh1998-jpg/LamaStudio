@@ -36,3 +36,7 @@ Xác minh bằng `codex mcp list`, rồi gọi `get_app_status`, `get_capabiliti
 ## Gỡ thiết lập
 
 Tắt bảng cấu hình MCP bằng `enabled = false` hoặc gỡ bảng cấu hình. Khởi động ứng dụng mà không cấp `LUMA_MCP_TOKEN` để khóa cầu nối MCP. Các album và version đã tạo vẫn nằm trong thư mục dữ liệu của ứng dụng.
+
+## v0.4 internal QA checkpoint
+
+For QA, use an isolated LUMA_DATA_DIR as the SDK fixture runner does. Check approvals and the audit stream after a restart, and expect transient job IDs to expire on restart.

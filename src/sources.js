@@ -51,7 +51,8 @@ async function uploadTake(sourceId, file, duration) {
 export async function renderSourcesPage(ctx) {
   let payload;
   try { payload = await api('/api/sources'); }
-  catch (error) { ctx.app.innerHTML = shell(ctx.sidebar, `<header class="page-header"><div class="breadcrumb">Workspace <span>/</span> Nguồn nhạc</div></header><div class="sources-empty"><h2>Chưa mở được Nguồn nhạc</h2><p>${escape(error.message)}</p></div>`); return; }
+  catch (error) { if (!ctx.isSourceView('sources')) return; ctx.app.innerHTML = shell(ctx.sidebar, `<header class="page-header"><div class="breadcrumb">Workspace <span>/</span> Nguồn nhạc</div></header><div class="sources-empty"><h2>Chưa mở được Nguồn nhạc</h2><p>${escape(error.message)}</p></div>`); return; }
+  if (!ctx.isSourceView('sources')) return;
   const sources = payload.sources || [];
   ctx.app.innerHTML = shell(ctx.sidebar, `<header class="page-header"><div class="breadcrumb">Workspace <span>/</span> Nguồn nhạc</div><div class="source-header-buttons"><button class="button quiet" data-sources-batch ${sources.length ? '' : 'disabled'}>Chạy preset theo lô</button><button class="button quiet" data-reference-manager>${icon('layers')} Hồ sơ tham chiếu</button><button class="button primary" data-sources-new>${icon('plus')} Bộ take mới</button></div></header><div class="sources-heading"><div class="eyebrow">SOURCE WORKSPACE · LOCAL</div><h1>Chọn bản nhạc<br><em>trước khi dựng hình.</em></h1><p class="muted">Gom các take Suno, nghe so sánh, đo chất lượng, xử lý và duyệt một master. File gốc không bao giờ bị ghi đè.</p></div><div class="sources-grid" id="sources-grid">${sources.length ? sources.map(source => `<article class="source-card"><div class="source-card-top"><span class="quick-icon mint">${icon('music')}</span><div><h3>${escape(source.title)}</h3><p>${escape(source.artist || 'Chưa có nghệ sĩ')}</p></div></div><div class="source-card-badges"><span class="chip">${source.takeCount} take</span><span class="chip">${source.versionCount} version</span>${source.approvedVersionId ? '<span class="chip source-master">Đã duyệt master</span>' : ''}</div><div class="source-card-meta"><span>${labelDate(source.updatedAt)}</span><span>${storageSize(source.size || 0)}</span></div><div class="source-card-actions"><button class="button primary small" data-source-open="${escape(source.id)}">Mở bộ take</button><button class="icon-button source-delete" data-source-delete="${escape(source.id)}" aria-label="Xóa ${escape(source.title)}">${icon('trash')}</button></div></article>`).join('') : `<div class="sources-empty"><span class="quick-icon mint">${icon('music')}</span><h2>Chưa có bộ take nào</h2><p>Tạo bộ take → thả 2–8 bản Suno vào → nghe so sánh → duyệt master.</p><button class="button primary" data-sources-new>${icon('plus')} Tạo bộ take đầu tiên</button></div>`}</div>`);
   const main = ctx.app.querySelector('.sources-page');
@@ -134,7 +135,8 @@ function createSourceDialog(ctx) {
 export async function openSourceSet(id, ctx) {
   let source;
   try { source = await api(`/api/sources/${id}`); }
-  catch (error) { ctx.app.innerHTML = shell(ctx.sidebar, `<div class="sources-empty"><h2>Không mở được bộ take</h2><p>${escape(error.message)}</p><button class="button quiet" id="source-back-error">Quay lại</button></div>`); ctx.app.querySelector('#source-back-error').onclick = () => ctx.navigate('sources'); return; }
+  catch (error) { if (!ctx.isSourceView('source', id)) return; ctx.app.innerHTML = shell(ctx.sidebar, `<div class="sources-empty"><h2>Không mở được bộ take</h2><p>${escape(error.message)}</p><button class="button quiet" id="source-back-error">Quay lại</button></div>`); ctx.app.querySelector('#source-back-error').onclick = () => ctx.navigate('sources'); return; }
+  if (!ctx.isSourceView('source', id)) return;
   const state = { vocalQc: null, vocalQcLoading: false, sectionResult: null, sectionLoading: false, referenceProfiles: [], referenceProfileId: '', referenceResult: null, referenceLoading: false, versionAB: null, source, selectedTakeId: source.takes.find(take => !take.rejected)?.id || source.takes[0]?.id || null, tab: 'ab', report: null, reportKey: '', reportLoading: '', abA: source.takes[0]?.id || '', abB: source.takes[1]?.id || source.takes[0]?.id || '', currentItemId: '', peaks: new Map(), graph: null, playing: false, audioTime: 0 };
   const selectedTake = () => source.takes.find(take => take.id === state.selectedTakeId) || null;
   const selectedVersions = () => source.versions.filter(version => version.takeId === state.selectedTakeId).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
@@ -142,6 +144,7 @@ export async function openSourceSet(id, ctx) {
   const main = () => ctx.app.querySelector('.sources-page');
 
   function render() {
+    if (!ctx.isSourceView('source', id)) return;
     state.source = source;
     state.graph = null; state.playing = false; state.currentItemId = ''; state.audioTime = 0;
     if (!source.takes.some(take => take.id === state.selectedTakeId)) state.selectedTakeId = source.takes.find(take => !take.rejected)?.id || source.takes[0]?.id || null;
