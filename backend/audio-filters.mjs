@@ -15,7 +15,7 @@ function outputInfo(outputPath) {
   return { filename: path.basename(outputPath), mime: 'audio/wav', format: 'WAV · 44.1 kHz stereo', sampleRate: 44100, channels: 2 };
 }
 
-export async function processDenoise({ inputPath, outputPath, strength = 0.5, runFFmpeg, signal, onProgress = () => {} }) {
+export async function processDenoise({ inputPath, outputPath, strength = 0.5, runFFmpeg, signal, onProgress = () => {}, intermediate = false }) {
   inputPath = requirePath(inputPath, 'File nguồn');
   outputPath = requirePath(outputPath, 'File kết quả');
   requireRunner(runFFmpeg);
@@ -31,7 +31,7 @@ export async function processDenoise({ inputPath, outputPath, strength = 0.5, ru
   try {
     await runFFmpeg([
       '-y', '-i', inputPath, '-map', '0:a:0', '-vn', '-af', filter,
-      '-ar', '44100', '-ac', '2', '-c:a', 'pcm_s16le', '-f', 'wav', outputPath,
+      ...(intermediate ? ['-c:a', 'pcm_f32le'] : ['-ar', '44100', '-ac', '2', '-c:a', 'pcm_s16le']), '-f', 'wav', outputPath,
     ], signal, { progressStart: 15, progressEnd: 96, message: amount === 0 ? 'Không lọc nhiễu · đang ghi WAV' : 'Đang giảm hiss/fizz, giữ lại nhạc cụ', onProgress });
   } catch (error) {
     if (signal?.aborted) throw new Error('Đã hủy tác vụ.');

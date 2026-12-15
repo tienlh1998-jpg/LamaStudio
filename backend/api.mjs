@@ -16,7 +16,7 @@ import { preparePackage, receivePackage, sendPackage } from './project-package.m
 import { processDenoise, processJoin } from './audio-filters.mjs';
 import { separateTracks } from './demucs.mjs';
 import { analyzeAudio, analyzeReference } from './audio-analysis.mjs';
-import { masterAudio } from './audio-master.mjs';
+import { masterAudio, masterFormat } from './audio-master.mjs';
 import { cutShorts } from './shorts.mjs';
 import { SourceStore, SOURCE_MIME_EXT, normalizeSteps } from './source-store.mjs';
 import { ReferenceStore } from './reference-store.mjs';
@@ -179,18 +179,21 @@ async function startAudioTool(payload) {
       if (tool === 'analyze') {
         job.result = { report: await analyzeAudio({ inputPath: sources[0].path, outputDir: folder, signal, progress: (value, message) => update(job, value, message) }) };
       } else if (tool === 'master') {
+        const format = payload.format ?? 'wav24';
+        const encoding = masterFormat(format);
         const preserveLoudness = payload.preserveLoudness === true;
         update(job, 4, 'Đang chuẩn bị chuẩn hóa âm lượng');
         const details = await masterAudio({
           inputPath: sources[0].path,
-          outputPath: path.join(folder, 'master.wav'),
+          outputPath: path.join(folder, `master.${encoding.extension}`),
+          format,
           targetLufs: preserveLoudness ? null : Number(payload.targetLufs ?? -14),
           truePeak: Number(payload.truePeak ?? -1.5),
           signal,
           onProgress: (value, message) => update(job, value, message)
         });
         job.result = {
-          files: [{ key: 'master', filename: 'Minh-Am-master.wav', mime: 'audio/wav', format: 'WAV · 48 kHz · 24-bit stereo' }],
+          files: [{ key: 'master', filename: `Minh-Am-master.${encoding.extension}`, mime: `audio/${encoding.extension}`, format: `${encoding.label} · ${details.sampleRate / 1000} kHz` }],
           master: details
         };
       } else if (tool === 'denoise') {
@@ -291,7 +294,6 @@ async function startSourceAnalyze(sourceId, payload) {
     try {
       await mkdir(workDir, { recursive: true });
       const report = await analyzeAudio({ inputPath, outputDir: workDir, signal, progress: (value, message) => update(job, value, message) });
-      if (Number(report.sourceDuration) > 600.5) throw new Error('Chỉ đo file nguồn tối đa 10 phút. Hãy chia nhỏ file trước.');
       const added = await sourceStore.addReport(sourceId, report, targetType, target.id);
       job.result = { reportId: added.reportId, summary: added.summary, metrics: report.metrics };
       job.state = 'done'; job.progress = 100; job.indeterminate = false; job.message = 'Đã đo xong chất lượng';
@@ -304,7 +306,6 @@ async function startSourceAnalyze(sourceId, payload) {
 async function startSourceVersion(sourceId, payload) {
   const record = await sourceStore.read(sourceId); if (!record) throw Object.assign(new Error('Không tìm thấy Nguồn nhạc.'), { status: 404 });
   const take = record.takes.find(item => item.id === payload.takeId); if (!take) throw new Error('Không tìm thấy take gốc.');
-  if (Number(take.duration) > 600.5) throw new Error('Chỉ xử lý take tối đa 10 phút.');
   const base = payload.baseVersionId ? record.versions.find(item => item.id === payload.baseVersionId) : null;
   if (payload.baseVersionId && (!base || base.takeId !== take.id)) throw new Error('Version nền không thuộc take này.');
   const step = normalizeSteps([payload.step])[0];
@@ -676,7 +677,7 @@ export async function handleApi(request, response, url) {
       if (job?.type === 'audio-tools' && job.state === 'done') {
         const file = job.result?.files?.find(item => item.key === url.searchParams.get('file'));
         if (!file) throw new Error('Không tìm thấy file âm thanh này.');
-        const filename = file.key === 'joined' ? 'joined.wav' : file.key === 'cleaned' ? 'cleaned.wav' : file.key === 'master' ? 'master.wav' : file.key === 'beat' ? 'beat.wav' : `${file.key}.wav`;
+        const filename = file.key === 'joined' ? 'joined.wav' : file.key === 'cleaned' ? 'cleaned.wav' : file.key === 'master' ? (file.mime === 'audio/flac' ? 'master.flac' : 'master.wav') : file.key === 'beat' ? 'beat.wav' : `${file.key}.wav`;
         const outputPath = path.join(jobsRoot, job.id, filename); const info = await stat(outputPath);
         const range = request.headers.range?.match(/^bytes=(\d+)-(\d*)$/);
         const start = range ? Number(range[1]) : 0; const end = range && range[2] ? Math.min(info.size - 1, Number(range[2])) : info.size - 1;

@@ -7,24 +7,25 @@ const RATE = 48000;
 const SEGMENT_SECONDS = 12;
 const FFT_SIZE = 8192;
 const HOP = 4096;
-const MAX_SECONDS = 600;
+const SPECTROGRAM_SECONDS = 60;
 const BIN_HZ = RATE / FFT_SIZE;
 
 function runFFmpegCapture(args, signal, onTime) {
   return new Promise((resolve, reject) => {
     const child = spawn(ffmpeg, ['-hide_banner', '-nostats', '-progress', 'pipe:1', ...args], { windowsHide: true, signal });
-    let stdout = ''; let stderr = ''; let head = '';
+    let stdout = ''; let stderr = ''; let head = ''; let total = 0;
     child.stdout.on('data', chunk => {
       stdout += chunk; const lines = stdout.split(/\r?\n/); stdout = lines.pop() || '';
       for (const line of lines) { const match = /^out_time_us=(\d+)/.exec(line); if (match && onTime) onTime(Number(match[1]) / 1e6); }
     });
     child.stderr.on('data', chunk => {
       const text = chunk.toString();
+      total += text.length;
       if (head.length < 30000) head += text.slice(0, 30000 - head.length);
       stderr = (stderr + text).slice(-1000000);
     });
     child.on('error', reject);
-    child.on('close', code => code === 0 ? resolve(`${head}\n${stderr}`) : reject(new Error(signal?.aborted ? 'Đã hủy tác vụ.' : (stderr.slice(-1500) || `FFmpeg dừng (${code}).`))));
+    child.on('close', code => code === 0 ? resolve(total <= stderr.length ? stderr : `${head.slice(0, Math.min(head.length, total - stderr.length))}\n${stderr}`) : reject(new Error(signal?.aborted ? 'Đã hủy tác vụ.' : (stderr.slice(-1500) || `FFmpeg dừng (${code}).`))));
   });
 }
 
@@ -261,13 +262,11 @@ export async function analyzeAudio({ inputPath, outputDir, signal, progress = ()
   progress(4, 'Đang đọc thông tin file âm thanh');
   progress(undefined, 'Đang phân tích toàn file…');
   let duration = null; let info = { duration: null, sampleRate: null, channels: null, channelsText: '', audioLine: '' };
-  const statsArgs = ['-i', inputPath, '-t', String(MAX_SECONDS), '-vn', '-map', '0:a:0', '-af', 'ebur128=peak=true,astats=metadata=0:reset=0,silencedetect=noise=-50dB:d=1', '-f', 'null', '-'];
+  const statsArgs = ['-i', inputPath, '-vn', '-map', '0:a:0', '-af', 'ebur128=peak=true:framelog=verbose,astats=metadata=0:reset=0,silencedetect=noise=-50dB:d=1', '-f', 'null', '-'];
   const stderr = await runFFmpegCapture(statsArgs, signal, () => {});
   info = parseInfo(stderr); duration = info.duration;
   if (!duration || !Number.isFinite(duration) || duration <= 0) throw new Error('Không đọc được thời lượng file âm thanh.');
   const sourceDuration = duration;
-  duration = Math.min(duration, MAX_SECONDS);
-  info = { ...info, duration };
   progress(38, 'Đang lấy mẫu các đoạn âm thanh');
   const length = Math.min(SEGMENT_SECONDS, duration);
   const starts = duration <= length + .1 ? [0] : [...new Set([0, Math.max(0, (duration - length) / 2), Math.max(0, duration - length)].map(value => +value.toFixed(2)))];
@@ -302,13 +301,19 @@ export async function analyzeAudio({ inputPath, outputDir, signal, progress = ()
   const spectrogramPath = path.join(outputDir, 'spectrogram.png');
   let spectrogram = null;
   try {
-    await runFFmpegCapture(['-i', inputPath, '-t', String(MAX_SECONDS), '-lavfi', 'showspectrumpic=s=1024x384:legend=1:scale=log', '-frames:v', '1', '-y', spectrogramPath], signal);
+    await runFFmpegCapture(['-t', String(SPECTROGRAM_SECONDS), '-i', inputPath, '-lavfi', 'showspectrumpic=s=1024x384:legend=1:scale=log', '-frames:v', '1', '-y', spectrogramPath], signal);
     const png = await readFile(spectrogramPath);
     spectrogram = `data:image/png;base64,${png.toString('base64')}`;
   } catch (error) { if (signal?.aborted) throw error; }
   finally { await rm(spectrogramPath, { force: true }).catch(() => {}); }
   progress(94, 'Đang tổng hợp báo cáo');
   const report = buildReport({ info, sourceDuration, overall: parseOverall(stderr), loudness: parseLoudness(stderr), silence: parseSilence(stderr, duration), merged, spectrogram });
+  report.coverage = {
+    algorithmVersion: 2,
+    fullFile: { start: 0, end: sourceDuration, method: 'FFmpeg ebur128 / astats / silencedetect' },
+    sampled: { method: 'FFT / PCM heuristics', ranges: segments.map(({ start, length }) => ({ start, end: start + length })) },
+    spectrogram: spectrogram ? { start: 0, end: Math.min(sourceDuration, SPECTROGRAM_SECONDS) } : null
+  };
   progress(100, 'Đã phân tích xong');
   return report;
 }
@@ -321,11 +326,11 @@ export async function analyzeReference({ inputPaths, outputDir, signal, progress
   for (const [fileIndex, inputPath] of inputPaths.entries()) {
     signal?.throwIfAborted();
     progress(5 + fileIndex / inputPaths.length * 65, `Đang phân tích reference ${fileIndex + 1}/${inputPaths.length}`);
-    const stderr = await runFFmpegCapture(['-i', inputPath, '-t', String(MAX_SECONDS), '-vn', '-map', '0:a:0', '-af', 'ebur128=peak=true,astats=metadata=0:reset=0', '-f', 'null', '-'], signal);
+    const stderr = await runFFmpegCapture(['-i', inputPath, '-t', String(MAX_SECONDS), '-vn', '-map', '0:a:0', '-af', 'ebur128=peak=true:framelog=verbose,astats=metadata=0:reset=0', '-f', 'null', '-'], signal);
     const info = parseInfo(stderr); const loudness = parseLoudness(stderr); const overall = parseOverall(stderr);
     const sourceDuration = Number(info.duration);
     if (!Number.isFinite(sourceDuration) || sourceDuration <= 0) throw new Error('Không đọc được thời lượng file reference.');
-    const duration = Math.min(sourceDuration, MAX_SECONDS);
+    const duration = sourceDuration;
     const length = Math.min(SEGMENT_SECONDS, duration);
     const starts = duration <= length + .1 ? [0] : [...new Set([0, Math.max(0, (duration - length) / 2), Math.max(0, duration - length)].map(value => +value.toFixed(2)))];
     let powerSum = null; let frames = 0; const correlations = [];

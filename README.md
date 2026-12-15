@@ -37,7 +37,7 @@ Workspace **Nguồn nhạc** nằm trước dự án, dùng để xử lý bản
 - Tạo **bộ take** cho một bài, nhập tối đa 8 file Suno (MP3/WAV/M4A/FLAC/OGG/AAC/WebM), lưu style prompt và ghi chú.
 - Nghe từng take gốc ngay sau khi nhập (không cần đo trước), xem waveform, đo DSP bằng cùng engine **Kiểm tra chất lượng**, xem report card + spectrogram.
 - Chỉ chế độ A/B cân âm lượng cần hai take đã đo; mỗi take được cân gain về -14 LUFS khi nghe để so công bằng, không phải bản master.
-- Tạo **version** bằng chuỗi bước lọc nhiễu và/hoặc loudnorm. Version luôn render lại từ take gốc theo toàn bộ danh sách bước, file gốc bất biến; WAV cuối 48 kHz/24-bit stereo.
+- Tạo **version** bằng chuỗi bước lọc nhiễu và/hoặc loudnorm. Version luôn render lại từ take gốc theo toàn bộ danh sách bước, file gốc bất biến; WAV cuối 24-bit giữ tần số lấy mẫu và bố trí kênh nguồn.
 - Duyệt đúng một version làm **master**, rồi dùng **Từ Nguồn nhạc** trong editor để đưa master vào dự án qua kho media.
 - Metadata có bản dự phòng `source.backup.json` kèm checksum, cập nhật theo mỗi thay đổi. Bộ take cũ được bổ sung bản dự phòng khi mở danh sách Nguồn nhạc. Nếu `source.json` lỗi, app mở bản dự phòng và hiện nút **Khôi phục metadata**; bản lỗi được giữ ở `source.damaged.json` khi khôi phục. Nếu cả hai bản đều lỗi, danh sách hiện cảnh báo và giữ nguyên take/version để kiểm tra.
 - Dữ liệu nguồn nằm trong `data/sources/<id>` (`takes/`, `versions/`, `reports/`), không nằm trong `data/media` hay `data/jobs`. Nút dọn media/jobs hiện tại không xóa nguồn nhạc.
@@ -48,13 +48,13 @@ Workspace **Nguồn nhạc** nằm trước dự án, dùng để xử lý bản
 - **QC vocal stem**: tách vocal bằng Demucs local, đo sibilance 5–9 kHz, jitter cao độ bằng autocorrelation và flag hơi thở/nhiễu; chỉ báo flag + timestamp, không tự sửa file.
 - **Xếp hạng take**: căn envelope các take theo cross-correlation, hiện offset và bảng điểm tham khảo từ loudness/true peak/crest/clipping/report. Người dùng vẫn tự chọn take.
 
-Giới hạn Phase 1–3: tối đa 8 take/bộ, mỗi file/version tối đa 10 phút và 512 MB; reference profile tối đa 3 bài và không lưu audio; Match EQ/section report/QC vocal/xếp hạng take là heuristic DSP, không phải phán đoán thẩm mỹ; hệ thống không tự chọn take hay tự sửa file; QC vocal cần model tách nhạc.
+Giới hạn Phase 1–3: tối đa 8 take/bộ, mỗi file tải lên tối đa 512 MB; reference profile tối đa 3 bài và không lưu audio; Match EQ/section report/QC vocal/xếp hạng take là heuristic DSP, không phải phán đoán thẩm mỹ; hệ thống không tự chọn take hay tự sửa file; QC vocal cần model tách nhạc.
 
 ## Công cụ âm thanh
 
 Trong **Công cụ âm thanh**:
 
-- **Kiểm tra chất lượng** phân tích DSP file nhạc: peak/true peak, LUFS/LRA, RMS/crest, nhiễu nền/SNR, hiss tần cao, dải tần bị giới hạn, hum 50/60 Hz, clipping, transient/click, silence và stereo/phase; xuất spectrogram. Báo cáo có cảnh báo và gợi ý xử lý (lọc nhiễu, hạ gain, high-pass, notch...). Ngay trong báo cáo có **Chuẩn hóa âm lượng**: giữ loudness gần nhất hoặc đưa về -14/-16/-23 LUFS, true peak -1/-1,5/-2 dBTP, dùng FFmpeg `loudnorm` hai lượt và xuất WAV 48 kHz 24-bit kèm so sánh trước/sau. Không cần model và không gửi file lên mạng; kết quả là **tham khảo DSP**, không phải điểm MOS đã huấn luyện.
+- **Kiểm tra chất lượng** phân tích DSP file nhạc: peak/true peak, LUFS/LRA, RMS/crest, nhiễu nền/SNR, hiss tần cao, dải tần bị giới hạn, hum 50/60 Hz, clipping, transient/click, silence và stereo/phase; xuất spectrogram. Báo cáo có cảnh báo và gợi ý xử lý (lọc nhiễu, hạ gain, high-pass, notch...). Ngay trong báo cáo có **Chuẩn hóa âm lượng**: giữ loudness gần nhất hoặc đưa về -14/-16/-23 LUFS, true peak -1/-1,5/-2 dBTP, dùng FFmpeg `loudnorm` hai lượt và xuất WAV 16-bit, WAV 24-bit, WAV Float32 hoặc FLAC 24-bit kèm so sánh trước/sau. Không cần model và không gửi file lên mạng; kết quả là **tham khảo DSP**, không phải điểm MOS đã huấn luyện.
 - **Lọc nhiễu** dùng FFmpeg `afftdn` với theo dõi noise floor và làm mượt gain theo phổ. Có thể nghe A/B bản gốc và bản lọc; mức cao có thể làm mỏng cymbal/nhạc cụ. Mức 0% bỏ qua bộ lọc và chỉ ghi WAV. Công cụ phù hợp hơn với hiss/fizz nền, không đảm bảo sửa được warble hay âm méo biến đổi liên tục.
 - Trong **Nguồn nhạc → Xử lý**, bước **Giảm gắt / tiếng rít** có hai chế độ. **Làm dịu** hạ nhẹ vùng 3,2 và 6,7 kHz khi bản mix bị chói. **Giảm rít kim loại** hạ một vùng hẹp quanh tần số bạn chọn, phù hợp khi tiếng rít có cao độ ổn định. Dùng **A/B take gốc** sau khi đo chất lượng take để so ở cùng mức nghe, rồi duyệt version dùng làm master.
 - **Nối nhạc** ghép 2–8 file theo thứ tự đã chọn, có thể thêm crossfade tối đa 5 giây.
@@ -159,7 +159,7 @@ Lần cài cần mạng để tải npm dependencies và model khoảng 647 MiB.
 - `backend/alignment.mjs`: tokenizer, ONNX inference theo đoạn và CTC forced alignment trong worker.
 - `backend/audio-filters.mjs`: lọc nhiễu, nối file và crossfade bằng FFmpeg.
 - `backend/audio-analysis.mjs`: phân tích DSP chất lượng âm thanh, cảnh báo nhiễu/clipping/phase và xuất spectrogram.
-- `backend/audio-master.mjs`: chuẩn hóa loudness/true peak bằng FFmpeg `loudnorm` hai lượt, xuất WAV 48 kHz 24-bit.
+- `backend/audio-master.mjs`: chuẩn hóa loudness/true peak bằng FFmpeg `loudnorm` hai lượt, xuất WAV 16-bit, WAV 24-bit, WAV Float32 hoặc FLAC 24-bit.
 - `backend/demucs.mjs`, `backend/separation-worker.mjs`: tách nguồn HT-Demucs với overlap-add và chọn CPU/DirectML.
 - `backend/render.mjs`: renderer headless, FFT offline, mix track âm thanh và mã hóa MP4.
 - `backend/source-store.mjs`: lưu bộ take/version/report trong `data/sources`, revision + atomic JSON.
