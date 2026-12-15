@@ -65,6 +65,11 @@ test('TEST-LAMA-006/007/008: locked clean dynamics and separately measured Radio
   const scope = { dataRoot: root, audio: (_, id) => inputs[Number(id)] };
   const signal = new AbortController().signal;
   const options = { album, scope, signal, runFFmpeg, progress: () => {} };
+  const rejected = path.join(root, 'no-space.wav');
+  await assert.rejects(renderAlbum({ ...options, workDir: path.join(root, 'no-space-work'), outputPath: rejected,
+    edition: 'clean', format: 'wav24', diskStats: async () => ({ bavail: 1, bsize: 4096 })
+  }), { status: 429, message: 'Insufficient workspace disk space.' });
+  await assert.rejects(readFile(rejected), { code: 'ENOENT' });
   const cleanPath = path.join(root, 'clean.wav');
   const clean = await renderAlbum({ ...options, workDir: path.join(root, 'clean-work'), outputPath: cleanPath, edition: 'clean', format: 'wav24' });
   const cleanSnapshot = await readFile(cleanPath);

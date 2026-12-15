@@ -1,6 +1,6 @@
 import { audioInputArgs, audioOutputArgs } from './audio-format.mjs';
 import { spawn } from 'node:child_process';
-import { copyFile, link, mkdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, link, mkdir, rename, rm, stat } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import ffmpeg from './ffmpeg-runtime.mjs';
@@ -9,6 +9,7 @@ import { masterAudio } from './audio-master.mjs';
 import { analyzeReference } from './audio-analysis.mjs';
 import { precisionSafety } from './precision-safety.mjs';
 import { compileEffect, isStereoEffect, normalizeSteps } from './effect-registry.mjs';
+import { atomicJson, syncFile } from './project-store.mjs';
 
 function capture(args, signal) {
   return new Promise((resolve, reject) => {
@@ -147,14 +148,16 @@ export async function quickMetrics(inputPath, signal, rawPcm) {
   return { lufs: truePeakDb === null ? null : lufs, truePeakDb, crestDb: peakDb !== null && rmsDb !== null ? peakDb - rmsDb : null, duration, frames };
 }
 
-export async function adoptVersion({ versionPath, mediaRoot, name }) {
-  const id = randomUUID(); const destination = path.join(mediaRoot, id + '.bin'); const temporary = destination + '.part';
+export async function adoptVersion({ versionPath, mediaRoot, name, id = randomUUID() }) {
+  const destination = path.join(mediaRoot, id + '.bin'); const temporary = destination + '.part';
   await mkdir(mediaRoot, { recursive: true });
   try {
-    await copyFile(versionPath, temporary); await rename(temporary, destination);
+    await copyFile(versionPath, temporary);
+    await syncFile(temporary);
+    await rename(temporary, destination);
     const info = await stat(destination); const safeName = String(name || 'Nguồn nhạc - master.wav').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 200) || 'Nguồn nhạc - master.wav';
     const type = 'audio/wav';
-    await writeFile(path.join(mediaRoot, id + '.json'), JSON.stringify({ id, name: safeName, type, size: info.size }));
+    await atomicJson(path.join(mediaRoot, id + '.json'), { id, name: safeName, type, size: info.size });
     return { id, name: safeName, type, size: info.size, url: `/api/media/${id}` };
   } catch (error) {
     await rm(temporary, { force: true }).catch(() => {});

@@ -40,7 +40,7 @@ export async function performJob(type, payload, onComplete) {
       await new Promise(resolve => setTimeout(resolve, 800));
       job = await api(`/api/jobs/${id}`);
     }
-    if (job.state === 'failed') throw new Error(job.error);
+    if (!['done', 'cancelled'].includes(job.state)) throw new Error(job.error || job.message || 'Tác vụ cần được đối soát.');
     dialog.querySelector('progress').value = 100;
     dialog.querySelector('.job-progress-label').textContent = '100%';
     if (job.state === 'done') await onComplete?.(job);

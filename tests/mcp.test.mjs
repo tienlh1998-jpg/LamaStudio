@@ -14,6 +14,7 @@ import { AlbumStore } from '../backend/album-studio.mjs';
 import { SourceStore } from '../backend/source-store.mjs';
 import { guardWorkspacePath } from '../backend/mcp-service.mjs';
 import { runFFmpeg } from '../backend/render.mjs';
+import { createProject } from '../src/store.js';
 
 async function freePort() {
   const listener = createServer();
@@ -54,6 +55,15 @@ test('stdio tools use the running audio service and enforce scope, approval and 
     if (attempt === 99) throw new Error('Test app failed to start.');
     await delay(45);
   }
+  if (process.platform === 'win32') {
+    const competing = spawn(process.execPath, ['server.mjs'], { env: { ...env, PORT: String(await freePort()) },
+      stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+    const output = [];
+    competing.stderr.on('data', chunk => output.push(chunk));
+    const [code] = await once(competing, 'exit');
+    assert.equal(code, 1);
+    assert.match(Buffer.concat(output).toString(), /already owns this data directory/);
+  }
   await client.connect(new StdioClientTransport({
     command: process.execPath, args: ['backend/mcp-server.mjs'], env
   }));
@@ -83,6 +93,10 @@ test('stdio tools use the running audio service and enforce scope, approval and 
   assert.equal((await fetch(`${origin}/api/mcp`, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"name":"list_sources","args":{}}'
   })).status, 401);
+  assert.equal((await fetch(`${origin}/api/mcp`, {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + '0'.repeat(token.length) },
+    body: '{"name":"list_sources","args":{}}'
+  })).status, 401);
 
   const takeId = allocation.takeId;
   const input = { sourceId: source.id, takeId, revision: record.revision, steps: [{ type: 'gain', gain: -3 }] };
@@ -101,12 +115,30 @@ test('stdio tools use the running audio service and enforce scope, approval and 
   await value('cancel_job', { jobId: cancelled.id });
   assert.equal((await wait(cancelled.id)).state, 'cancelled');
 
-  const { job: render } = await value('render_version', input);
+  const originalAudio = await readFile(allocation.path);
+  const analyzed = await wait((await value('analyze_audio', { ...analysis, tonal: true })).job.id);
+  assert.equal(analyzed.state, 'done', JSON.stringify(analyzed));
+  const analysisRevision = (await value('get_source', { sourceId: source.id })).source.revision;
+  const { plan } = await value('create_processing_plan', { sourceId: source.id, takeId, revision: analysisRevision,
+    reportId: analyzed.result.reportId, intent: 'Evaluate an optional narrow tonal trial' });
+  assert.deepEqual(plan.defaultEffectChain, []);
+  assert.ok(plan.optionalTrialChain.length, JSON.stringify(plan));
+  const { steps } = await value('validate_effect_chain', { steps: plan.optionalTrialChain });
+  assert.ok((await value('analyze_filter_safety', { steps, sampleRate: 16000 })).effects.length);
+  const trial = { ...input, revision: analysisRevision, steps };
+  const auditioned = await wait((await value('render_preview', { ...trial, region: { start: 1, end: 4 } })).job.id);
+  assert.equal(auditioned.state, 'done');
+  assert.equal((await fetch(origin + auditioned.result.originalUrl)).status, 200);
+  assert.equal((await fetch(origin + auditioned.result.previewUrl)).status, 200);
+  const { job: render } = await value('render_version', trial);
   const actual = await wait(render.id);
   assert.equal(actual.state, 'done', JSON.stringify(actual));
   const versionId = actual.result.version.id;
   const version = { sourceId: source.id, versionId };
   const committed = (await value('get_source', { sourceId: source.id })).source;
+  const delta = await wait((await value('generate_difference_signal', { ...version, revision: committed.revision })).job.id);
+  assert.equal(delta.state, 'done', JSON.stringify(delta));
+  assert.deepEqual(await readFile(allocation.path), originalAudio);
   const exportPath = `${origin}/api/sources/${source.id}/versions/${versionId}/export`;
   assert.equal((await fetch(exportPath + '/audio')).status, 409);
   assert.equal((await value('request_version_approval', version)).approved, false);
@@ -178,6 +210,18 @@ test('stdio tools use the running audio service and enforce scope, approval and 
   });
   assert.equal(secondLock.status, 201);
   const pair = await secondLock.json();
+  const versionRevision = (await value('get_source', { sourceId: source.id })).source.revision;
+  const measuredVersion = await wait((await value('generate_qc_report', { sourceId: source.id, revision: versionRevision,
+    targetType: 'version', targetId: versionId })).job.id);
+  assert.equal(measuredVersion.state, 'done');
+  const albumProfile = await fetch(`${origin}/api/albums/${album.id}/quality-profile`).then(response => response.json());
+  assert.equal(albumProfile.locked.length, 2);
+  for (const row of albumProfile.locked) {
+    assert.equal(row.targetId, versionId);
+    assert.equal(row.coverage.scope, 'full-file');
+    assert.equal(row.metrics.lufs.provenance, 'MEASURED');
+    assert.ok(row.spectrum.fractions.length > 0);
+  }
   const noteArgs = { revision: pair.revision, roster: 'locked', beforeId: pair.tracks[0].id,
     afterId: pair.tracks[1].id, settings: [0.5, 0, 0, 0], mono: true, matched: false };
   const note = extra => fetch(`${origin}/api/albums/${album.id}/listening-note`, {
@@ -202,6 +246,11 @@ test('stdio tools use the running audio service and enforce scope, approval and 
   }
   const interruptedArgs = { albumId: album.id, revision: pair.revision, format: 'wav24', edition: 'clean',
     video: true, requestId: randomUUID() };
+  const cancelledAlbum = (await value('render_album', { ...interruptedArgs, requestId: randomUUID() })).job;
+  await value('cancel_job', { jobId: cancelledAlbum.id });
+  assert.equal((await wait(cancelledAlbum.id)).state, 'cancelled');
+  assert.equal((await fetch(`${origin}/api/jobs/${cancelledAlbum.id}/album/video`)).status, 404);
+  await assert.rejects(readdir(path.join(root, 'jobs', cancelledAlbum.id)), { code: 'ENOENT' });
   const failedTerminal = (await value('render_album', { ...interruptedArgs, requestId: randomUUID() })).job;
   const jobRecord = path.join(root, 'job-lifecycle', `${failedTerminal.id}.json`);
   await rename(jobRecord, jobRecord + '.backup');
@@ -247,12 +296,32 @@ test('stdio tools use the running audio service and enforce scope, approval and 
     await delay(50);
   }
   assert.equal((await fetch(`${origin}/api/jobs/${missingScopeId}/album/audio`)).status, 404);
+  const upload = await fetch(origin + '/api/media', { method: 'POST', headers: {
+    'Content-Type': 'audio/wav', 'X-File-Name': 'fixture.wav'
+  }, body: await readFile(allocation.path) });
+  assert.equal(upload.status, 201);
+  const media = await upload.json();
+  const videoProject = { ...createProject({ title: 'Karaoke recovery', mode: 'karaoke' }), audioAsset: media.id, duration: 1 };
+  const exportResponse = await fetch(origin + '/api/export', { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ project: videoProject, resolution: 360 }) });
+  assert.equal(exportResponse.status, 202, await exportResponse.clone().text());
+  let karaoke = await exportResponse.json();
+  for (let attempt = 0; karaoke.state === 'running' && attempt < 200; attempt++) {
+    await delay(50);
+    karaoke = await fetch(`${origin}/api/jobs/${karaoke.id}`).then(response => response.json());
+  }
+  assert.equal(karaoke.state, 'done', JSON.stringify(karaoke));
+  const karaokeUrl = `${origin}/api/jobs/${karaoke.id}/download`;
+  const karaokeBytes = Buffer.from(await fetch(karaokeUrl).then(response => response.arrayBuffer()));
+  assert.equal(karaokeBytes.toString('ascii', 4, 8), 'ftyp');
   const interrupted = (await value('render_album', interruptedArgs)).job;
   assert.equal(interrupted.state, 'running');
   const audit = (await readFile(path.join(root, 'audit', 'operations.jsonl'), 'utf8')).trim().split(/\r?\n/).map(JSON.parse);
   assert.ok(audit.some(event => event.tool === 'render_version' && event.actor === 'local-mcp'));
   assert.ok(audit.some(event => event.operation === 'render-version' && event.sourceSha256 && event.outputSha256));
   assert.ok(audit.some(event => event.operation === 'manual-approval' && event.versionId === versionId));
+  assert.ok(audit.some(event => event.stage === 'asset-intent' && event.assetId === adopted.asset.id && event.sha256 === exportChain.sha256));
+  assert.ok(audit.some(event => event.operation === 'album-lock' && event.stage === 'intent' && event.trackId === locked.tracks[0].id));
   await client.close();
   child.kill();
   await exited;
@@ -286,6 +355,11 @@ test('stdio tools use the running audio service and enforce scope, approval and 
     const retrieved = await newClient.callTool({ name: 'get_job_result', arguments: { jobId: albumJob.id } });
     assert.equal(retrieved.structuredContent.job.state, 'done');
     assert.equal((await fetch(final)).status, 200);
+    const staleQc = await fetch(origin + radio.result.reportUrl).then(response => response.json());
+    assert.equal(staleQc.radio.approvalState, 'approved_stale');
+    const restartedKaraoke = await fetch(karaokeUrl);
+    assert.equal(restartedKaraoke.status, 200);
+    assert.deepEqual(Buffer.from(await restartedKaraoke.arrayBuffer()), karaokeBytes);
     assert.equal((await note().then(response => response.json())).note, 'Independent QA');
     assert.equal((await note({ mono: false }).then(response => response.json())).note, '');
     assert.equal((await note({ revision: pair.revision - 1 })).status, 409);

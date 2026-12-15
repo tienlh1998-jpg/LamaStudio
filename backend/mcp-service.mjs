@@ -35,7 +35,7 @@ const scope = name => new Set(String(process.env[name] || '').split(',').map(val
   .filter(value => assetId.safeParse(value).success));
 
 export function createMcpService({ dataRoot, sourceStore, projectStore, referenceStore, startAnalysis,
-  startVersion, startDifference, albumStore, startAlbum, findJob, describeJob, reconcileJob, processingStatus, adopt, approvalRequests, log }) {
+  startVersion, startDifference, albumStore, startAlbum, findJob, describeJob, reconcileJob, processingStatus, adopt, checksum, approvalRequests, log }) {
   const sources = scope('LUMA_MCP_SOURCE_IDS');
   const projects = scope('LUMA_MCP_PROJECT_IDS');
   const albums = scope('LUMA_MCP_ALBUM_IDS');
@@ -206,7 +206,7 @@ export function createMcpService({ dataRoot, sourceStore, projectStore, referenc
       if (name === 'cancel_job' && job.state === 'running') job.controller.abort();
       const { result, error, message, ...status } = describeJob(job);
       if (name !== 'get_job_result') return { job: status };
-      const safeResult = result?.version ? { version: publicAsset(result.version) }
+      const safeResult = result?.version ? { ...result, version: publicAsset(result.version) }
         : result?.report ? { ...result, report: { ...result.report, spectrogram: undefined } } : result;
       return { job: { ...status, result: safeResult, ...(error ? { error: 'Audio processing failed or was cancelled.' } : {}) } };
     }
@@ -253,7 +253,11 @@ export function createMcpService({ dataRoot, sourceStore, projectStore, referenc
         checkRevision(current, args.revision);
         const filename = await assetPath(current, 'version', args.versionId);
         await guardWorkspacePath(dataRoot, path.join(dataRoot, 'media'));
-        return { asset: await adopt(filename, current.title) };
+        const assetId = randomUUID();
+        await log({ actor: 'local-mcp', tool: name, stage: 'asset-intent', sourceId: current.id,
+          revision: current.revision, versionId: args.versionId, requestId: args.requestId, assetId,
+          sha256: await checksum(filename) });
+        return { asset: await adopt(filename, current.title, assetId) };
       });
     }
     if (['render_preview', 'render_version'].includes(name)) {

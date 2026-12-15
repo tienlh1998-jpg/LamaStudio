@@ -18,3 +18,9 @@ Replayed Đêm Ba Mươi through HTTP and actual stdio MCP. Both decoded outputs
 ## v0.4 internal QA checkpoint
 
 Completed the isolated advisor, MCP restart, effect chain, draft, locked transition and long audio/video fixture runs. Follow current status in the internal test execution log.
+
+## Current core continuation
+
+- Moved recovery snapshot refresh after the primary metadata commit, and kept media intact when a rollback snapshot still references it. Added album metadata recovery and a Windows per-data-root writer lock.
+- Exercised storage failure injection, real MCP trial and restart, draft version playback, historical listening notes, explicit recovery and Radio final download.
+- Reverified cue exports on isolated fixtures. The [handoff](../qa-internal/INDEPENDENT_QA_HANDOFF.md) links measured evidence and open release gates.

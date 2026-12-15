@@ -28,6 +28,13 @@ const app = spawn(process.execPath, ['server.mjs'], { env: { ...process.env, POR
 const appExit = once(app, 'exit');
 let browser;
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+const long = process.argv.includes('--long');
+const regularTrack = long ? 185 : 67;
+const lastTrack = long ? 185 : 62;
+const finalStart = 9 * regularTrack;
+const totalSeconds = finalStart + lastTrack;
+const previewStart = totalSeconds - 5;
+const cueStart = lastTrack - 3;
 const duration = file => {
   const log = execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file], { encoding: 'utf8' });
   return Number(log.trim());
@@ -62,8 +69,8 @@ try {
   const inputs = [];
   for (let index = 0; index < 10; index++) {
     const file = path.join(workspace, `fixture-${index + 1}.wav`);
-    const cue = index === 9 ? '+0.15*sin(2*PI*1777*t)*between(t\\,59\\,61)' : '';
-    const length = index < 9 ? 67 : 62;
+    const cue = index === 9 ? `+0.15*sin(2*PI*1777*t)*between(t\\,${cueStart}\\,${cueStart + 2})` : '';
+    const length = index < 9 ? regularTrack : lastTrack;
     await runFFmpeg(['-f', 'lavfi', '-i', `aevalsrc=0.10*sin(2*PI*${330 + index * 20}*t)+0.03*sin(2*PI*50*t)${cue}:s=16000:d=${length}`, file]);
     inputs.push({ file, hash: sha(await readFile(file)) });
     await sources();
@@ -109,8 +116,8 @@ try {
   await page.locator('[data-album-format]').selectOption('wav24');
   await page.locator('[data-album-video]').check();
   await page.locator('[data-album-preview]').check();
-  await page.locator('[data-album-preview-start]').fill('660');
-  await page.locator('[data-album-preview-end]').fill('665');
+  await page.locator('[data-album-preview-start]').fill(String(previewStart));
+  await page.locator('[data-album-preview-end]').fill(String(totalSeconds));
   const start = Date.now();
   await page.locator('[data-album-render]').click();
   await page.locator('a[download="album-preview.mp4"]').waitFor({ timeout: 900000 });
@@ -123,10 +130,12 @@ try {
   const report = JSON.parse(await readFile(path.join(output, 'album-qc.json'), 'utf8'));
   assert.equal(report.chapters.length, 10);
   assert.deepEqual(report.chapters.map(item => item.title), inputs.map((_, index) => trackTitle(index)));
-  assert.equal(report.chapters.at(-1).start, 603);
+  assert.equal(report.chapters.at(-1).start, finalStart);
+  assert.equal(report.timelineFrames, totalSeconds * 48000);
   const results = [];
   for (const [name, expectedDuration, cueAt, quietAt] of [
-    ['album.wav', 665, 662.2, 661], ['album.mp4', 665, 662.2, 661], ['album-preview.mp4', 5, 2.2, 1]
+    ['album.wav', totalSeconds, totalSeconds - 2.8, totalSeconds - 4],
+    ['album.mp4', totalSeconds, totalSeconds - 2.8, totalSeconds - 4], ['album-preview.mp4', 5, 2.2, 1]
   ]) {
     const file = path.join(output, name);
     const actual = duration(file);
@@ -136,12 +145,15 @@ try {
     assert.ok(cue > .07 && quiet < .003, JSON.stringify({ name, cue, quiet }));
     const streams = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_entries',
       'stream=codec_type,codec_name,width,height,start_time,duration', '-of', 'json', file], { encoding: 'utf8' })).streams;
-    assert.ok(streams.some(stream => stream.codec_type === 'audio'));
+    const audio = streams.find(stream => stream.codec_type === 'audio');
+    assert.ok(audio);
     if (name.endsWith('.mp4')) {
       const video = streams.find(stream => stream.codec_type === 'video');
       assert.ok(video?.width === 1920 && video.height === 1080);
       assert.ok(Math.abs(Number(video.start_time)) < .04 && Math.abs(Number(video.duration) - expectedDuration) < .08,
         JSON.stringify({ name, video }));
+      assert.ok(Math.abs(Number(audio.start_time) - Number(video.start_time)) < .04
+        && Math.abs(Number(audio.duration) - Number(video.duration)) < .08, JSON.stringify({ name, streams }));
     }
     results.push({ name, duration: actual, cueAt, cueAmplitude: cue, preCueAmplitude: quiet, streams, sha256: sha(await readFile(file)) });
   }
@@ -168,7 +180,8 @@ try {
   const [short] = await cutShorts({ inputPath: karaoke, outputDir: output, segments: [{ start: 0, end: .6, aspect: '9:16' }], runFFmpeg, signal });
   for (const file of [karaoke, path.join(output, short.filename)]) await runFFmpeg(['-i', file, '-map', '0:v:0', '-map', '0:a:0', '-f', 'null', '-']);
   assert.deepEqual(errors, []);
-  const summary = { outputs: results, renderSeconds, fixture: '9×67 s + 62 s, with 1777 Hz cue at 662–664 s', unchangedInputCount: inputs.length, karaoke: duration(karaoke), short: duration(path.join(output, short.filename)) };
+  const summary = { outputs: results, renderSeconds, fixture: `9×${regularTrack} s + ${lastTrack} s, with 1777 Hz cue at ${totalSeconds - 3}–${totalSeconds - 1} s`,
+    timelineFrames: report.timelineFrames, unchangedInputCount: inputs.length, karaoke: duration(karaoke), short: duration(path.join(output, short.filename)) };
   await writeFile(path.join(output, 'acceptance.json'), JSON.stringify(summary, null, 2) + '\n');
   console.log(JSON.stringify(summary, null, 2));
 } finally {

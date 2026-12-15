@@ -3,6 +3,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import path from 'node:path';
 import { atomicJson } from './project-store.mjs';
 import { normalizeSteps } from './effect-registry.mjs';
+import { guardWorkspacePath } from './mcp-service.mjs';
 export { normalizeSteps } from './effect-registry.mjs';
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
@@ -21,15 +22,27 @@ function validateRecord(record, id) {
 }
 
 export class SourceStore {
-  constructor(dataRoot) { this.root = path.join(dataRoot, 'sources'); this.queues = new Map(); }
+  constructor(dataRoot) { this.dataRoot = dataRoot; this.root = path.join(dataRoot, 'sources'); this.queues = new Map(); }
   folder(id) { if (!UUID.test(id)) throw failure('Mã nguồn nhạc không hợp lệ.'); return path.join(this.root, id); }
   sourceFile(id) { return path.join(this.folder(id), 'source.json'); }
   backupFile(id) { return path.join(this.folder(id), 'source.backup.json'); }
   async writeRecord(record) {
     validateRecord(record, record.id);
-    // Keep a complete latest snapshot, including after take/version deletions.
-    await atomicJson(this.backupFile(record.id), { schema: 1, record, checksum: checksum(record) });
+    await guardWorkspacePath(this.dataRoot, this.sourceFile(record.id));
+    // The primary rename is the commit point. Callers may discard staged media only before it.
     await atomicJson(this.sourceFile(record.id), record);
+    try {
+      await guardWorkspacePath(this.dataRoot, this.backupFile(record.id));
+      await atomicJson(this.backupFile(record.id), { schema: 1, record, checksum: checksum(record) });
+      return true;
+    } catch (error) {
+      console.error('Source committed; recovery snapshot refresh failed:', record.id, error.code);
+      return false;
+    }
+  }
+  async commit(record) {
+    const backedUp = await this.writeRecord(record);
+    return { ...this.decorate(record), ...(!backedUp ? { backupPending: true } : {}) };
   }
   takePath(id, take) { const relative = String(take?.file || ''); if (!/^takes\/[a-f0-9-]{36}\.(mp3|wav|m4a|flac|ogg|aac|webm)$/.test(relative)) throw failure('Đường dẫn take không hợp lệ.'); return path.join(this.folder(id), relative); }
   versionPath(id, version) { const relative = String(version?.file || ''); if (!/^versions\/[a-f0-9-]{36}\.wav$/.test(relative)) throw failure('Đường dẫn version không hợp lệ.'); return path.join(this.folder(id), relative); }
@@ -42,9 +55,11 @@ export class SourceStore {
     return pending;
   }
   async readState(id) {
+    await guardWorkspacePath(this.dataRoot, this.sourceFile(id));
     let missing = false;
     try { return { record: validateRecord(JSON.parse(await readFile(this.sourceFile(id), 'utf8')), id), recovered: false }; }
     catch (error) { missing = error.code === 'ENOENT'; }
+    await guardWorkspacePath(this.dataRoot, this.backupFile(id));
     try {
       const backup = JSON.parse(await readFile(this.backupFile(id), 'utf8'));
       if (backup.schema !== 1 || checksum(backup.record) !== backup.checksum) throw failure('Bản dự phòng không toàn vẹn.', 422);
@@ -60,6 +75,7 @@ export class SourceStore {
       const state = await this.readState(id);
       if (!state.record || state.recovered) return state;
       const digest = checksum(state.record);
+      await guardWorkspacePath(this.dataRoot, this.backupFile(id));
       try {
         const backup = JSON.parse(await readFile(this.backupFile(id), 'utf8'));
         if (backup.schema === 1 && backup.checksum === digest && checksum(backup.record) === digest) return state;
@@ -83,7 +99,9 @@ export class SourceStore {
       if (!current) throw failure('Không tìm thấy Nguồn nhạc.', 404);
       if (current.revision !== expectedRevision) throw failure('Nguồn nhạc đã thay đổi. Hãy tải lại trước khi khôi phục.', 409, this.decorate(current));
       if (!state.recovered) return this.read(id);
-      try { await copyFile(this.sourceFile(id), path.join(this.folder(id), 'source.damaged.json')); }
+      const damaged = path.join(this.folder(id), 'source.damaged.json');
+      await guardWorkspacePath(this.dataRoot, damaged);
+      try { await copyFile(this.sourceFile(id), damaged); }
       catch (error) { if (error.code !== 'ENOENT') throw error; }
       await this.writeRecord({ ...current, revision: current.revision + 1, updatedAt: new Date().toISOString() });
       return this.read(id);
@@ -123,7 +141,7 @@ export class SourceStore {
       if (patch.approvedVersionId !== undefined) { if (patch.approvedVersionId !== null && !current.versions.some(version => version.id === patch.approvedVersionId)) throw failure('Version được duyệt không tồn tại.'); next.approvedVersionId = patch.approvedVersionId; }
       if (patch.referenceProfileId !== undefined) next.referenceProfileId = patch.referenceProfileId === null ? null : next.referenceProfileId;
       next.revision = current.revision + 1; next.updatedAt = new Date().toISOString();
-      await this.writeRecord(next); return this.decorate(next);
+      return this.commit(next);
     });
   }
   async delete(id, expectedRevision) {
@@ -147,7 +165,7 @@ export class SourceStore {
       if (!take || !UUID.test(take.id) || !/^takes\/[a-f0-9-]{36}\.(mp3|wav|m4a|flac|ogg|aac|webm)$/.test(take.file)) throw failure('Metadata take không hợp lệ.');
       if (current.takes.some(item => item.id === take.id)) throw failure('Take đã tồn tại.');
       const next = { ...current, takes: [...current.takes, take], revision: current.revision + 1, updatedAt: new Date().toISOString() };
-      await this.writeRecord(next); return this.decorate(next);
+      return this.commit(next);
     });
   }
   async patchTake(id, takeId, patch = {}, expectedRevision) {
@@ -161,7 +179,7 @@ export class SourceStore {
       if (patch.rejected !== undefined) take.rejected = patch.rejected === true;
       const takes = [...current.takes]; takes[index] = take;
       const next = { ...current, takes, revision: current.revision + 1, updatedAt: new Date().toISOString() };
-      await this.writeRecord(next); return this.decorate(next);
+      return this.commit(next);
     });
   }
   async deleteTake(id, takeId, expectedRevision) {
@@ -174,7 +192,7 @@ export class SourceStore {
       const next = { ...current, takes: current.takes.filter(item => item.id !== takeId), versions: current.versions.filter(version => version.takeId !== takeId), reports: current.reports.filter(report => !removedReports.includes(report)), revision: current.revision + 1, updatedAt: new Date().toISOString() };
       if (next.keptTakeId === takeId) next.keptTakeId = null;
       if (versionIds.has(next.approvedVersionId)) next.approvedVersionId = null;
-      await this.writeRecord(next);
+      if (!await this.writeRecord(next)) return { ...this.decorate(next), backupPending: true };
       await rm(this.takePath(id, take), { force: true });
       for (const version of current.versions.filter(item => item.takeId === takeId)) await rm(this.versionPath(id, version), { force: true });
       for (const report of removedReports) await rm(this.reportPath(id, report.id), { force: true });
@@ -196,7 +214,7 @@ export class SourceStore {
       if (!current.takes.some(take => take.id === version.takeId)) throw failure('Take gốc của version không tồn tại.');
       const steps = normalizeSteps(version.steps);
       const next = { ...current, versions: [...current.versions, { ...version, steps }], revision: current.revision + 1, updatedAt: new Date().toISOString() };
-      await this.writeRecord(next); return this.decorate(next);
+      return this.commit(next);
     });
   }
   async deleteVersion(id, versionId, expectedRevision) {
@@ -207,7 +225,7 @@ export class SourceStore {
       const removedReports = current.reports.filter(report => report.targetType === 'version' && report.targetId === versionId);
       const next = { ...current, versions: current.versions.filter(item => item.id !== versionId), reports: current.reports.filter(report => !removedReports.includes(report)), revision: current.revision + 1, updatedAt: new Date().toISOString() };
       if (next.approvedVersionId === versionId) next.approvedVersionId = null;
-      await this.writeRecord(next);
+      if (!await this.writeRecord(next)) return { ...this.decorate(next), backupPending: true };
       await rm(this.versionPath(id, version), { force: true });
       for (const report of removedReports) await rm(this.reportPath(id, report.id), { force: true });
       return this.decorate(next);
@@ -219,7 +237,7 @@ export class SourceStore {
       if (expectedRevision !== undefined && expectedRevision !== null && current.revision !== expectedRevision) throw failure('Nguồn nhạc đã thay đổi ở phiên khác.', 409, this.decorate(current));
       if (approved && !current.versions.some(version => version.id === versionId)) throw failure('Không tìm thấy version để duyệt.', 404);
       const next = { ...current, approvedVersionId: approved ? versionId : null, revision: current.revision + 1, updatedAt: new Date().toISOString() };
-      await this.writeRecord(next); return this.decorate(next);
+      return this.commit(next);
     });
   }
   async addReport(id, fullReport, targetType, targetId, expectedRevision) {
@@ -232,16 +250,25 @@ export class SourceStore {
       const reportId = randomUUID(); const createdAt = new Date().toISOString();
       const stored = { schema: 1, id: reportId, targetType, targetId, createdAt, report: fullReport };
       await mkdir(path.join(this.folder(id), 'reports'), { recursive: true });
-      await atomicJson(this.reportPath(id, reportId), stored);
+      const filename = this.reportPath(id, reportId);
+      await guardWorkspacePath(this.dataRoot, filename);
+      await atomicJson(filename, stored);
       const metrics = fullReport?.metrics || {};
       const summary = { lufs: metrics.lufs ?? null, truePeakDb: metrics.truePeakDb ?? metrics.truePeak ?? null, crestDb: metrics.crestDb ?? null, warnings: Array.isArray(fullReport?.warnings) ? fullReport.warnings.length : 0, danger: Array.isArray(fullReport?.warnings) ? fullReport.warnings.filter(item => item.level === 'danger').length : 0, clippingPercent: metrics.clippingPercent ?? null };
       const report = { id: reportId, targetType, targetId, createdAt, summary };
       const takes = current.takes.map(take => take.id === targetId && targetType === 'take' ? { ...take, lufs: summary.lufs, truePeakDb: summary.truePeakDb } : take);
       const next = { ...current, takes, reports: [...current.reports, report], revision: current.revision + 1, updatedAt: new Date().toISOString() };
-      await this.writeRecord(next); return { report: this.decorate(next), reportId, summary };
+      let committed;
+      try { committed = await this.commit(next); }
+      catch (error) { await rm(this.reportPath(id, reportId), { force: true }).catch(() => {}); throw error; }
+      return { report: committed, reportId, summary };
     });
   }
-  async readReport(id, reportId) { return JSON.parse(await readFile(this.reportPath(id, reportId), 'utf8')); }
+  async readReport(id, reportId) {
+    const filename = this.reportPath(id, reportId);
+    await guardWorkspacePath(this.dataRoot, filename);
+    return JSON.parse(await readFile(filename, 'utf8'));
+  }
   async summary(id) {
     const current = await this.raw(id); if (!current) throw failure('Không tìm thấy Nguồn nhạc.', 404);
     const bytes = await folderBytes(this.folder(id));

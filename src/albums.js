@@ -33,6 +33,7 @@ export async function renderAlbums({ app, sidebar, toast, isActive }) {
     records = [album, ...records.filter(item => item.id !== album.id)];
     selected = album;
     render();
+    if (album.backupPending) toast('Album đã lưu. Bản dự phòng cần kiểm tra.');
   };
 
   function render() {
@@ -42,16 +43,25 @@ export async function renderAlbums({ app, sidebar, toast, isActive }) {
       panel.innerHTML = '<p>Chưa có album. Đặt tên để bắt đầu.</p>';
       return;
     }
+    if (selected.recovered) {
+      panel.innerHTML = '<p role="status">Metadata album bị lỗi. Đã tìm thấy bản dự phòng. Khôi phục để tiếp tục chỉnh sửa hoặc xuất.</p><button type="button" data-album-restore>Khôi phục metadata album</button>';
+      panel.querySelector('[data-album-restore]').onclick = async event => {
+        event.currentTarget.disabled = true;
+        try { store(await send(endpoints('/restore'), { revision: selected.revision })); }
+        catch (error) { toast(error.message); if (panel.querySelector('[data-album-restore]')) panel.querySelector('[data-album-restore]').disabled = false; }
+      };
+      return;
+    }
     const numeric = (track, name, label) => `<label class="control-label">${label} (s)<input data-field="${name}" type="number" min="0" max="30" step="0.01" value="${track[name]}" required></label>`;
     panel.innerHTML = `<details class="source-process-form"><summary>Danh sách take nháp</summary>
-      <ol>${(selected.draftTracks ?? []).map((track, index) => `<li>${escape(track.title)} · ${escape(track.takeName)}
+      <ol>${(selected.draftTracks ?? []).map((track, index) => `<li>${escape(track.title)} · ${escape(track.takeName)}${track.versionId ? ` · Version: ${escape(track.versionLabel || track.versionId)}` : ''}
         · ${fixed(track.lufs, ' LUFS')} · ${fixed(track.truePeakDb, ' dBTP')}
         <button type="button" data-draft-remove="${index}">Bỏ khỏi nháp</button>
-        ${index < selected.draftTracks.length - 1 ? `<button type="button" data-draft-preview="${index}">Nghe chuyển take nháp</button>` : ''}</li>`).join('')}</ol>
+        ${index < selected.draftTracks.length - 1 ? `<button type="button" data-draft-preview="${index}">Nghe chuyển bài nháp</button>` : ''}</li>`).join('')}</ol>
       <label class="control-label">Nguồn<select data-draft-source><option value="">Chọn nguồn</option>
         ${sources.map(source => `<option value="${escape(source.id)}">${escape(source.title)}</option>`).join('')}</select></label>
-      <label class="control-label">Take<select data-draft-take disabled></select></label>
-      <button type="button" data-draft-add disabled>Thêm take nháp</button>
+      <label class="control-label">Take hoặc version<select data-draft-take disabled></select></label>
+      <button type="button" data-draft-add disabled>Thêm vào danh sách nháp</button>
       <p>Danh sách nháp dành cho QC. Hoàn thiện danh sách version khóa trước khi xuất.</p></details>
       <details><summary>Hồ sơ chất lượng album</summary><button type="button" data-quality-profile>Đọc báo cáo hiện có</button>
         <div data-quality-result aria-live="polite"></div></details><form class="source-process-form" data-album-form>
@@ -70,6 +80,8 @@ export async function renderAlbums({ app, sidebar, toast, isActive }) {
         <label class="control-label">Loudness của bài<select data-field="targetLufs"><option value="">Giữ loudness</option>${[-23, -16, -14].map(level => `<option value="${level}" ${track.targetLufs === level ? 'selected' : ''}>${level} LUFS</option>`).join('')}</select></label></div>
       </fieldset>`).join('') || '<p>Thêm một version đã duyệt từ Nguồn nhạc.</p>'}</div>
       <button class="button primary">Lưu album</button></form>
+      <details><summary>Lịch sử ghi chú nghe</summary><button type="button" data-listening-history>Đọc ghi chú đã lưu</button>
+        <div data-listening-result aria-live="polite"></div></details>
       <section class="source-process-form"><div class="source-form-row"><label class="control-label">Master đã duyệt<select data-album-source>${approved.map(source => `<option value="${escape(source.id)}">${escape(source.title)}</option>`).join('')}</select></label>
       <button class="button quiet" data-album-lock ${approved.length ? '' : 'disabled'}>Thêm bản đã khóa</button></div>
       <div class="source-form-row">
@@ -100,6 +112,12 @@ export async function renderAlbums({ app, sidebar, toast, isActive }) {
       for (const item of source.takes.filter(item => !item.rejected)) {
         const option = document.createElement('option');
         option.value = item.id; option.textContent = item.name; take.append(option);
+        for (const version of source.versions.filter(version => version.takeId === item.id)) {
+          const choice = document.createElement('option');
+          choice.value = `${item.id}/${version.id}`;
+          choice.textContent = `${item.name} · Version: ${version.label}`;
+          take.append(choice);
+        }
       }
       take.disabled = add.disabled = take.options.length === 0;
     } catch (error) { toast(error.message); }
@@ -158,12 +176,30 @@ export async function renderAlbums({ app, sidebar, toast, isActive }) {
     }
     const draft = event.target.closest('[data-draft-add], [data-draft-remove]');
     if (draft) {
-      const tracks = (selected.draftTracks ?? []).map(({ sourceId, takeId }) => ({ sourceId, takeId }));
+      const tracks = (selected.draftTracks ?? []).map(({ sourceId, takeId, versionId }) => ({ sourceId, takeId, versionId }));
       if (draft.hasAttribute('data-draft-remove')) tracks.splice(Number(draft.dataset.draftRemove), 1);
-      else tracks.push({ sourceId: panel.querySelector('[data-draft-source]').value, takeId: panel.querySelector('[data-draft-take]').value });
+      else {
+        const [takeId, versionId] = panel.querySelector('[data-draft-take]').value.split('/');
+        tracks.push({ sourceId: panel.querySelector('[data-draft-source]').value, takeId, versionId });
+      }
       draft.disabled = true;
       try { store(await send(endpoints('/draft'), { revision: selected.revision, tracks })); }
       catch (error) { toast(error.message); draft.disabled = false; }
+      return;
+    }
+    if (event.target.closest('[data-listening-history]')) {
+      const output = panel.querySelector('[data-listening-result]');
+      try {
+        const { notes, unreadable } = await api(endpoints('/listening-history'));
+        if (!output.isConnected) return;
+        output.innerHTML = `${unreadable ? `<p>${unreadable} tệp ghi chú cần kiểm tra.</p>` : ''}
+          ${notes.length ? `<ul>${notes.map(({ context, assets, note, stale }) =>
+            `<li><strong>Revision ${context.revision} · ${stale ? 'Cấu hình cũ' : 'Revision hiện tại'}</strong>
+              <div>${escape((assets ?? []).map(asset => asset.title || asset.versionId || asset.takeId).join(' → '))}</div>
+              <div>${context.mono ? 'Mono' : 'Stereo'} · ${context.matched ? 'Cân loudness' : 'Loudness gốc'}
+              · gap/crossfade/fade ra/fade vào: ${escape((context.settings ?? []).join(' / '))} s</div>
+              <p>${escape(note)}</p></li>`).join('')}</ul>` : '<p>Chưa có ghi chú đã lưu.</p>'}`;
+      } catch (error) { if (output.isConnected) output.textContent = error.message; }
       return;
     }
     if (event.target.closest('[data-quality-profile]')) {
@@ -172,9 +208,10 @@ export async function renderAlbums({ app, sidebar, toast, isActive }) {
       try {
         const profile = await api(endpoints('/quality-profile'));
         if (!output.isConnected || revision !== profile.revision) return;
-        const rows = [...profile.locked, ...profile.draft];
+        const rows = [...profile.locked.map(row => ({ ...row, roster: 'Đã khóa' })),
+          ...profile.draft.map(row => ({ ...row, roster: 'Nháp' }))];
         output.innerHTML = rows.length ? `<table><thead><tr><th>Bài / nguồn</th><th>Phạm vi</th><th>LUFS</th><th>LRA</th><th>Crest</th><th>Phổ</th></tr></thead><tbody>
-          ${rows.map(row => `<tr><th scope="row">${escape(row.title)} · ${row.targetType === 'take' ? 'Take' : 'Version'} <small>${escape(row.targetId)}</small></th>
+          ${rows.map(row => `<tr><th scope="row">${escape(row.title)} · ${row.roster} · ${row.targetType === 'take' ? 'Take' : 'Version'} <small>${escape(row.targetId)}</small></th>
             <td>${row.coverage ? 'Toàn bài' : 'Chưa có báo cáo toàn bài'}</td><td>${fixed(row.metrics.lufs?.value, '')}</td><td>${fixed(row.metrics.lra?.value, ' LU')}</td>
             <td>${fixed(row.metrics.crestDb?.value, ' dB')}</td><td>${row.spectrum?.fractions?.map((ratio, index) =>
               `${row.spectrum.edgesHz[index]}–${row.spectrum.edgesHz[index + 1]} Hz: ${fixed(ratio * 100, '%')}`).join(' · ') ?? '—'}</td></tr>`).join('')}</tbody></table>`
@@ -186,7 +223,7 @@ export async function renderAlbums({ app, sidebar, toast, isActive }) {
     if (preview) {
       const draftPreview = preview.hasAttribute('data-draft-preview');
       const tracks = draftPreview ? selected.draftTracks.map(track => ({
-        gap: 0, crossfade: 0, fadeOut: 0, fadeIn: 0, ...track, id: track.takeId
+        gap: 0, crossfade: 0, fadeOut: 0, fadeIn: 0, ...track, id: track.versionId ?? track.takeId
       })) : selected.tracks;
       const index = draftPreview ? Number(preview.dataset.draftPreview)
         : tracks.findIndex(track => track.id === preview.dataset.transitionBefore);

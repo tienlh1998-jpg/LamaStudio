@@ -5,7 +5,7 @@ import { constants } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { z } from 'zod';
-import { atomicJson } from './project-store.mjs';
+import { atomicJson, syncFile } from './project-store.mjs';
 import { masterAudio, masterFormat } from './audio-master.mjs';
 import { audioMetadata, quickMetrics } from './source-tools.mjs';
 import { guardWorkspacePath } from './mcp-service.mjs';
@@ -26,6 +26,14 @@ const noteRequest = z.strictObject({
 const rate = 48000;
 const samples = seconds => Math.round(seconds * rate);
 const fail = (status, message) => Object.assign(new Error(message), { status });
+const albumChecksum = album => createHash('sha256').update(JSON.stringify(album)).digest('hex');
+function checkAlbum(album, id) {
+  if (album?.id !== id || album.schemaVersion !== 1 || !Number.isSafeInteger(album.revision) ||
+      !Array.isArray(album.tracks) || !album.tracks.every(track => UUID.safeParse(track?.id).success)) {
+    throw fail(422, 'Invalid album metadata.');
+  }
+  return album;
+}
 const validated = (schema, value) => {
   const result = schema.safeParse(value);
   if (!result.success) throw fail(400, 'Invalid album data.');
@@ -41,22 +49,67 @@ export class AlbumStore {
   }
   folder(id) { return path.join(this.root, validated(UUID, id)); }
   file(id) { return path.join(this.folder(id), 'album.json'); }
+  backupFile(id) { return path.join(this.folder(id), 'album.backup.json'); }
   audio(id, trackId) { return path.join(this.folder(id), 'tracks', `${validated(UUID, trackId)}.wav`); }
+
+  async commit(album) {
+    await atomicJson(this.file(album.id), album);
+    try {
+      const filename = this.backupFile(album.id);
+      await guardWorkspacePath(this.dataRoot, filename);
+      await atomicJson(filename, { album, checksum: albumChecksum(album) });
+      return album;
+    } catch (error) {
+      console.error('Album committed; recovery snapshot refresh failed:', album.id, error.code);
+      return { ...album, backupPending: true };
+    }
+  }
 
   async read(id) {
     const filename = this.file(id);
     await guardWorkspacePath(this.dataRoot, filename);
-    try { return JSON.parse(await readFile(filename, 'utf8')); }
+    try { return checkAlbum(JSON.parse(await readFile(filename, 'utf8')), id); }
     catch (error) {
-      if (error.code === 'ENOENT') throw fail(404, 'Album not found.');
-      throw error;
+      if (error.code && error.code !== 'ENOENT') {
+        if (!['EISDIR', 'EPERM', 'EACCES'].includes(error.code)) throw error;
+      }
+      const backup = this.backupFile(id);
+      await guardWorkspacePath(this.dataRoot, backup);
+      let saved;
+      try { saved = JSON.parse(await readFile(backup, 'utf8')); }
+      catch (backupError) {
+        if (error.code === 'ENOENT' && backupError.code === 'ENOENT') throw fail(404, 'Album not found.');
+        throw fail(422, 'Album metadata is damaged and no usable recovery snapshot was found.');
+      }
+      const album = checkAlbum(saved?.album, id);
+      if (albumChecksum(album) !== saved.checksum) throw fail(422, 'Album recovery snapshot checksum failed.');
+      return { ...album, recovered: true };
     }
+  }
+  async restore(id, revision) {
+    const operation = this.queue.catch(() => {}).then(async () => {
+      const { recovered, ...album } = await this.read(id);
+      if (!recovered || album.revision !== revision) throw fail(409, 'Album recovery state changed.');
+      for (const track of album.tracks) {
+        const filename = this.audio(id, track.id);
+        await guardWorkspacePath(this.dataRoot, filename);
+        if (!(await stat(filename).catch(() => null))?.isFile()) throw fail(422, 'Locked audio snapshot is missing.');
+      }
+      const filename = this.file(id);
+      const damaged = path.join(this.folder(id), `album.damaged-${randomUUID()}.json`);
+      await copyFile(filename, damaged, constants.COPYFILE_EXCL).catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+      });
+      return this.commit({ ...album, revision: Math.max(Date.now(), revision + 1) });
+    });
+    this.queue = operation;
+    return operation;
   }
   async transitionNote(id, value) {
     const { note, ...context } = validated(noteRequest, value);
     const album = await this.read(id);
     const tracks = context.roster === 'draft'
-      ? (album.draftTracks ?? []).map(track => ({ ...track, id: track.takeId })) : album.tracks;
+      ? (album.draftTracks ?? []).map(track => ({ ...track, id: track.versionId ?? track.takeId })) : album.tracks;
     const index = tracks.findIndex(track => track.id === context.beforeId);
     if (context.revision !== album.revision || index < 0 || tracks[index + 1]?.id !== context.afterId) {
       throw fail(409, 'Album revision or transition changed.');
@@ -69,12 +122,38 @@ export class AlbumStore {
     const filename = path.join(directory, `${key}.json`);
     await guardWorkspacePath(this.dataRoot, filename);
     if (note !== undefined) {
+      if (album.recovered) throw fail(409, 'Restore album metadata before saving listening notes.');
       await mkdir(directory, { recursive: true });
-      await atomicJson(filename, { context, assets, note, updatedAt: new Date().toISOString() });
+      const namedAssets = assets.map((asset, offset) => ({ ...asset, title: tracks[index + offset].title }));
+      await atomicJson(filename, { context, assets: namedAssets, note, updatedAt: new Date().toISOString() });
       return { note };
     }
     try { return { note: JSON.parse(await readFile(filename, 'utf8')).note }; }
     catch (error) { if (error.code === 'ENOENT') return { note: '' }; throw error; }
+  }
+  async listeningHistory(id) {
+    const album = await this.read(id);
+    const directory = path.join(this.folder(id), 'listening-notes');
+    await guardWorkspacePath(this.dataRoot, directory);
+    const entries = await readdir(directory, { withFileTypes: true }).catch(error => {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    });
+    const notes = [];
+    let unreadable = 0;
+    for (const entry of entries) {
+      if (!entry.isFile() || !/^[a-f0-9]{64}\.json$/.test(entry.name)) continue;
+      const filename = path.join(directory, entry.name);
+      await guardWorkspacePath(this.dataRoot, filename);
+      try {
+        const saved = JSON.parse(await readFile(filename, 'utf8'));
+        if (typeof saved.note !== 'string' || !Number.isSafeInteger(saved.context?.revision)) throw new Error('Invalid note.');
+        if (!saved.note.trim()) continue;
+        notes.push({ ...saved, stale: saved.context.revision !== album.revision });
+      } catch { unreadable++; }
+    }
+    notes.sort((first, second) => String(second.updatedAt).localeCompare(String(first.updatedAt)));
+    return { revision: album.revision, notes, unreadable };
   }
 
   async qualityProfile(id) {
@@ -95,7 +174,7 @@ export class AlbumStore {
           throw error;
         });
         const report = stored?.report;
-        if (report?.coverage?.scope !== 'full-file') continue;
+        if (stored?.targetId !== targetId || stored.targetType !== targetType || report?.coverage?.scope !== 'full-file') continue;
         const metrics = Object.fromEntries(['lufs', 'truePeakDb', 'lra', 'crestDb', 'stereoCorrelation'].map(name =>
           [name, { value: report.metrics?.[name] ?? null, provenance: report.provenance?.[name]?.classification ?? 'UNKNOWN' }]));
         return { ...base, reportId: item.id, coverage: report.coverage, metrics, spectrum: report.spectralBalance ?? null };
@@ -104,7 +183,7 @@ export class AlbumStore {
     };
     const locked = [], draft = [];
     for (const track of album.tracks) locked.push(await makeRow(track, 'version'));
-    for (const track of album.draftTracks ?? []) draft.push(await makeRow(track, 'take'));
+    for (const track of album.draftTracks ?? []) draft.push(await makeRow(track, track.versionId ? 'version' : 'take'));
     return { albumId: album.id, revision: album.revision, locked, draft };
   }
   async list() {
@@ -119,12 +198,12 @@ export class AlbumStore {
     const fields = validated(z.strictObject({ title, artist: z.string().max(160).default('') }), value);
     const album = { id: randomUUID(), schemaVersion: 1, revision: 1, ...fields, tracks: [] };
     await guardWorkspacePath(this.dataRoot, this.file(album.id));
-    await atomicJson(this.file(album.id), album);
-    return album;
+    return this.commit(album);
   }
   mutate(id, revision, action) {
     const operation = this.queue.catch(() => {}).then(async () => {
       const current = await this.read(id);
+      if (current.recovered) throw fail(409, 'Restore album metadata before editing.');
       if (current.revision !== revision) throw fail(409, 'Album revision conflict.');
       return action(current);
     });
@@ -142,36 +221,38 @@ export class AlbumStore {
         return { ...locked, ...edit };
       });
       const album = { ...current, title: input.title, artist: input.artist, tracks, revision: current.revision + 1 };
-      await atomicJson(this.file(id), album);
-      return album;
+      return this.commit(album);
     });
   }
   async updateDraft(id, value) {
     const input = validated(z.strictObject({ revision: z.number().int().positive(),
-      tracks: z.array(z.strictObject({ sourceId: UUID, takeId: UUID })).max(50) }), value);
+      tracks: z.array(z.strictObject({ sourceId: UUID, takeId: UUID, versionId: UUID.optional() })).max(50) }), value);
     return this.mutate(id, input.revision, async current => {
       const seen = new Set();
       const draftTracks = [];
       for (const item of input.tracks) {
-        if (seen.has(item.takeId)) throw fail(400, 'Duplicate draft take.');
-        seen.add(item.takeId);
+        const assetId = item.versionId ?? item.takeId;
+        if (seen.has(assetId)) throw fail(400, 'Duplicate draft asset.');
+        seen.add(assetId);
         await guardWorkspacePath(this.dataRoot, this.sourceStore.sourceFile(item.sourceId));
         await guardWorkspacePath(this.dataRoot, this.sourceStore.backupFile(item.sourceId));
         const source = await this.sourceStore.read(item.sourceId);
         const take = source?.takes.find(candidate => candidate.id === item.takeId);
         if (!take || take.rejected) throw fail(404, 'Draft take is missing or rejected.');
-        draftTracks.push({ ...item, title: source.title, takeName: take.name, sourceRevision: source.revision,
-          lufs: take.lufs ?? null, truePeakDb: take.truePeakDb ?? null });
+        const version = item.versionId ? source.versions.find(candidate => candidate.id === item.versionId && candidate.takeId === item.takeId) : null;
+        if (item.versionId && !version) throw fail(404, 'Draft version does not belong to the selected take.');
+        const metrics = version ? version.metrics : take;
+        draftTracks.push({ ...item, title: source.title, takeName: take.name, ...(version ? { versionLabel: version.label } : {}),
+          sourceRevision: source.revision, lufs: metrics?.lufs ?? null, truePeakDb: metrics?.truePeakDb ?? null });
       }
       const album = { ...current, draftTracks, revision: current.revision + 1 };
-      await atomicJson(this.file(id), album);
-      return album;
+      return this.commit(album);
     });
   }
-  async lock(id, value) {
+  async lock(id, value, snapshotId = randomUUID()) {
     const input = validated(z.strictObject({ revision: z.number().int(), sourceRevision: z.number().int(),
       sourceId: UUID, versionId: UUID, title: title.optional(), trackNumber: z.number().int().min(1).max(50).optional() }), value);
-    return this.mutate(id, input.revision, async current => {
+    return this.mutate(id, input.revision, current => this.sourceStore.serialize(input.sourceId, async () => {
       if (input.trackNumber !== undefined && current.tracks.some(track => track.trackNumber === input.trackNumber)) {
         throw fail(409, 'Track number is already locked.');
       }
@@ -184,7 +265,7 @@ export class AlbumStore {
       }
       const version = source.versions.find(item => item.id === input.versionId);
       if (!version) throw fail(404, 'Approved version not found.');
-      const track = { id: randomUUID(), title: input.title ?? source.title, sourceId: source.id,
+      const track = { id: validated(UUID, snapshotId), title: input.title ?? source.title, sourceId: source.id,
         sourceRevision: source.revision, takeId: version.takeId, versionId: version.id, metrics: version.metrics,
         ...(input.trackNumber !== undefined ? { trackNumber: input.trackNumber } : {}),
         ...adjustment.parse({}) };
@@ -195,16 +276,16 @@ export class AlbumStore {
       await mkdir(path.dirname(to), { recursive: true });
       await copyFile(from, to, constants.COPYFILE_EXCL);
       try {
+        await syncFile(to);
         const latest = await this.sourceStore.read(source.id);
         if (latest?.revision !== source.revision) throw fail(409, 'Source changed while locking.');
         const album = { ...current, tracks: [...current.tracks, track], revision: current.revision + 1 };
-        await atomicJson(this.file(id), album);
-        return album;
+        return await this.commit(album);
       } catch (error) {
         await rm(to, { force: true });
         throw error;
       }
-    });
+    }));
   }
 }
 
@@ -222,7 +303,8 @@ export function albumTimeline(tracks) {
   });
 }
 
-export async function renderAlbum({ album, scope, workDir, outputPath, format, edition, radio, signal, runFFmpeg, progress }) {
+export async function renderAlbum({ album, scope, workDir, outputPath, format, edition, radio, signal, runFFmpeg, progress, diskStats = statfs }) {
+  if (album.recovered) throw fail(409, 'Restore album metadata before exporting.');
   if (album.tracks.some((track, index) => track.trackNumber !== undefined && track.trackNumber !== index + 1)) {
     throw fail(409, 'Complete and order the track sequence before rendering an album with reserved track numbers.');
   }
@@ -240,7 +322,7 @@ export async function renderAlbum({ album, scope, workDir, outputPath, format, e
   if (!['wav24', 'flac'].includes(format) || !['clean', 'radio'].includes(edition)) throw fail(400, 'Unsupported album format or edition.');
   const encoding = masterFormat(format);
   await mkdir(workDir, { recursive: true });
-  const disk = await statfs(workDir);
+  const disk = await diskStats(workDir);
   const available = disk.bavail * disk.bsize;
   const maxFrames = 2 * 3600 * rate;
   let frames = 0;

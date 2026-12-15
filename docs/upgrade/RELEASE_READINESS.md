@@ -27,3 +27,9 @@ Real-file selective restoration passes registry, service and MCP execution. The 
 ## v0.4 internal QA checkpoint
 
 Current internal candidate status is BLOCKED. Refer to the independent handoff and blocker register. The production album remained read-only during this checkpoint.
+
+## v0.4 current reliability and core gate
+
+Core scope remains bound to the release criteria in the master prompt. Latest results separate tested single failures from unresolved cross-record and storage failures. Windows now enforces a single local writer for the canonical data directory. Project and source recovery tests prohibit publishing an uncommitted revision through backups. Album Studio can explicitly restore checksummed metadata, retaining the damaged metadata as evidence. Radio corrected delivery and approval, note history, and the actual MCP Advisor trial have fixture evidence. Optional ONNX stays disabled and unverified.
+
+**INTERNAL RELEASE CANDIDATE BLOCKED.** Use the current [blocker register](../qa-internal/RELEASE_BLOCKERS.md) and [handoff](../qa-internal/INDEPENDENT_QA_HANDOFF.md) for active status. The table above retains historical results.

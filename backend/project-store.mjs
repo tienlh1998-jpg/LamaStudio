@@ -4,6 +4,11 @@ import path from 'node:path';
 import { validateProject, validId, projectFingerprint } from '../src/store.js';
 
 const digest = value => createHash('sha256').update(value).digest('hex');
+export async function syncFile(filename) {
+  const handle = await open(filename, 'r+');
+  try { await handle.sync(); }
+  finally { await handle.close(); }
+}
 export async function atomicJson(filename, value) {
   await mkdir(path.dirname(filename), { recursive: true });
   const temporary = `${filename}.${randomUUID()}.tmp`; let handle;
@@ -76,9 +81,16 @@ export class ProjectStore {
     if (same && !current.recovered) return current;
     const record = { schema: 1, revision: randomUUID(), savedAt: Date.now(), reason, project: { ...project, updatedAt: project.updatedAt || Date.now() } };
     record.checksum = digest(JSON.stringify(record.project));
-    if (reason !== 'auto') await this.makeBackup(project.id, record, reason);
     await atomicJson(path.join(this.folder(project.id), 'current.json'), record);
-    return { ...record, recovered: false };
+    let backupPending = false;
+    if (reason !== 'auto') {
+      try { await this.makeBackup(project.id, record, reason); }
+      catch (error) {
+        backupPending = true;
+        console.error('Project committed; recovery snapshot refresh failed:', project.id, error.code);
+      }
+    }
+    return { ...record, recovered: false, ...(backupPending ? { backupPending } : {}) };
   }
   async backups(id) {
     const results = [];

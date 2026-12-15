@@ -72,7 +72,10 @@ export class ProjectLibrary {
         const record = await api('/api/projects', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ project: item.snapshot, expectedRevision: state?.revision || null, reason: item.reason }) });
         const next = await this.acknowledge(record);
         if (this.pending.has(id)) { next.dirty = true; this.remember(); }
-        else { await this.clearMatchingDraft(record.project); if (!this.pending.has(id)) this.status(id, 'Đã lưu trên ổ đĩa', 'saved'); }
+        else {
+          await this.clearMatchingDraft(record.project);
+          if (!this.pending.has(id)) this.status(id, record.backupPending ? 'Đã lưu · bản dự phòng cần kiểm tra' : 'Đã lưu trên ổ đĩa', record.backupPending ? 'pending' : 'saved');
+        }
       } catch (error) {
         if (error.status === 409) {
           this.pending.delete(id);

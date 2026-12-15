@@ -3,7 +3,7 @@ export function openTransitionPreview({ clips, albumId, revision, roster, before
   dialog.className = 'modal';
   dialog.innerHTML = `<header><h2>Nghe chuyển bài</h2></header>
     <p>${escape(clips[0].title)} → ${escape(clips[1].title)}</p>
-    <p>${roster === 'draft' ? 'Nghe take nháp.' : 'Nghe bản đã khóa.'} Mô phỏng khoảng nghỉ và fade. Gain mục tiêu và bộ giới hạn khi xuất album chưa được mô phỏng.</p>
+    <p>${roster === 'draft' ? 'Nghe danh sách nháp.' : 'Nghe bản đã khóa.'} Mô phỏng khoảng nghỉ và fade. Gain mục tiêu và bộ giới hạn khi xuất album chưa được mô phỏng.</p>
     <label class="control-label">Khoảng nghỉ thêm (s)<input data-gap type="number" min="0" max="30" step="0.01" value="${before.gap}"></label>
     <label class="control-label">Crossfade thử (s)<input data-overlap type="number" min="0" max="24" step="0.01" value="${before.crossfade}"></label>
     <label class="control-label">Fade ra (s)<input data-out type="number" min="0" max="24" step="0.01" value="${before.fadeOut}"></label>
