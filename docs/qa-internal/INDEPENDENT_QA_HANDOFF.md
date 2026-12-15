@@ -51,3 +51,28 @@ The full regression recorded 53/53, targeted final 6/6, Edge passed the manual R
 The internal verdict remains blocked for broader recovery/sign-off and previously open scope. In particular, optional ONNX legacy behavior with actual models needs a separately qualified dependency and execution path if retained as a release gate. Multi-process/cross-record recovery is unverified. Existing draft-history, Advisor burst-localization and broader accessibility/capacity limitations still apply. Radio approval in this checkpoint covers the album audio output only.
 
 Production album JSON SHA‑256 before and after was AEC33EDFB74974908DD600BE841F68A2F203F414BEE3394112E93CEFE03EC134. Track 04 WAV SHA‑256 was 04A26AE09FD97D4C7CD17B7F4710EAEC0D7A34246286B4195EF3771BC326592A, locked version b7b2e138-9d02-43dc-a2f8-9ddb46eda795. The production album was read-only. No mastering, render, purchase, merge, push or publish.
+
+## Local default UX checkpoint after cd9dcab
+
+Implementation 1a0e72d. Scope covers runtime-dependent UI and matching capability validation. The default run keeps ONNX disabled. Stem separation, vocal-stem QC and auto-alignment show the capability reason and block submission. The UI distinguishes disabled runtime, a requested runtime that failed to load, a working runtime without the required model, and an optional runtime with a model whose workflow has not been independently verified. Catalog, project editor, source QC and machine settings use the same capability language. Manual timing, DSP, Album Studio, Radio and export remain available.
+
+### Start on Windows
+
+Install Node.js 20 or newer and put FFmpeg and FFprobe on PATH. In PowerShell, use one LamaStudio process per data directory. For QA, point the process at a separate data and config directory.
+
+```powershell
+npm ci
+$env:FFMPEG_BIN = (Get-Command ffmpeg).Source
+$env:LUMA_ENABLE_ONNX = '0'
+$env:LUMA_DATA_DIR = Join-Path $PWD 'exports/local-qa/data'
+$env:LUMA_CONFIG_DIR = Join-Path $PWD 'exports/local-qa/config'
+npm start
+```
+
+Open http://127.0.0.1:4173. If a write spans job, request, scope or audit records and becomes interrupted or requires reconciliation, inspect the source/album revision, job staging and published artifacts before retrying. Keep one writer for the directory. Optional ONNX and model-dependent workflows remain NOT VERIFIED and are disabled by default. Downloading weights alone does not enable the runtime.
+
+### Verification
+
+Run npm run check and node tools/acceptance-local-capabilities.mjs. Edge used the real default backend and a synthetic take/project/album. The test observed no model job submission from the default UI, verified HTTP rejection of direct align and vocal QC, and exercised access to manual timing, source DSP, Radio selection and Export. Alternate health responses exercised the missing-model and optional-unverified states without invoking ONNX. Prior Radio render and approval evidence at cd9dcab still applies. This checkpoint did not rerun the full DSP suite or enable a model.
+
+Production album JSON and locked Track 04 WAV retained the SHA-256 values above. Internal release verdict remains BLOCKED.
