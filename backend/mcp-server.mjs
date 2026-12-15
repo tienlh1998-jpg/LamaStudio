@@ -2,8 +2,10 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { tools } from './mcp-contract.mjs';
+import { createRequire } from 'node:module';
 
-const server = new McpServer({ name: 'lamastudio', version: '0.4.0-dev' });
+const { version } = createRequire(import.meta.url)('../package.json');
+const server = new McpServer({ name: 'lamastudio', version });
 const port = Number(process.env.LUMA_MCP_PORT || 4173);
 const token = process.env.LUMA_MCP_TOKEN;
 if (!token || !Number.isInteger(port) || port < 1 || port > 65535) {

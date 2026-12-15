@@ -19,7 +19,7 @@ import { runFFmpeg, renderVideo, browserPath } from './render.mjs';
 import { validateProject } from '../src/store.js';
 import { mixTrackGains } from '../src/audio-mix.js';
 import { availableProviders } from './alignment.mjs';
-import { ProjectStore } from './project-store.mjs';
+import { atomicJson, ProjectStore } from './project-store.mjs';
 import { preparePackage, receivePackage, sendPackage } from './project-package.mjs';
 import { processDenoise, processJoin } from './audio-filters.mjs';
 import { separateTracks } from './demucs.mjs';
@@ -33,7 +33,9 @@ import { analyzeVocal } from './vocal-qc.mjs';
 import { compareTakeFiles } from './take-compare.mjs';
 import { renderVersion, quickMetrics, adoptVersion, audioMetadata } from './source-tools.mjs';
 import { storageReport, cleanStorage } from './storage.mjs';
+import { createRequire } from 'node:module';
 
+const packageMetadata = createRequire(import.meta.url)('../package.json');
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dataRoot = path.resolve(process.env.LUMA_DATA_DIR || path.join(root, 'data')); const mediaRoot = path.join(dataRoot, 'media'); const jobsRoot = path.join(dataRoot, 'jobs'); const importsRoot = path.join(dataRoot, 'imports');
 const configRoot = path.resolve(process.env.LUMA_CONFIG_DIR || path.join(root, 'machine'));
@@ -46,15 +48,39 @@ const referencesRoot = path.join(dataRoot, 'references');
 const packageCache = new Map();
 const modelRoot = path.join(root, 'models', 'omni-300m');
 const jobs = new Map();
-const approvalRequests = new Map();
+const approvalRequests = {
+  async get(sourceId, versionId) {
+    const file = approvalFile(sourceId, versionId);
+    await guardWorkspacePath(dataRoot, file);
+    try { return JSON.parse(await readFile(file, 'utf8')).requestedAt; }
+    catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  },
+  async set(sourceId, versionId) {
+    const file = approvalFile(sourceId, versionId);
+    await guardWorkspacePath(dataRoot, file);
+    await mkdir(path.dirname(file), { recursive: true });
+    try {
+      await writeFile(file, JSON.stringify({ requestedAt: new Date().toISOString() }), { flag: 'wx', flush: true });
+    } catch (error) { if (error.code !== 'EEXIST') throw error; }
+  },
+  async delete(sourceId, versionId) {
+    const file = approvalFile(sourceId, versionId);
+    await guardWorkspacePath(dataRoot, file);
+    await rm(file, { force: true });
+  }
+};
 const audit = createAuditLog(dataRoot);
 const uuid = value => /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value);
+function approvalFile(sourceId, versionId) {
+  if (!uuid(sourceId) || !uuid(versionId)) throw Object.assign(new Error('Invalid approval ID.'), { status: 400 });
+  return path.join(dataRoot, 'audit', 'approval-requests', sourceId, `${versionId}.json`);
+}
 let activeJob;
 
 const mcpService = createMcpService({
   dataRoot, sourceStore, projectStore, referenceStore, albumStore, approvalRequests, startAlbum: startAlbumRender,
   startAnalysis: startSourceAnalyze, startVersion: startSourceVersion, startDifference: startSourceDifference,
-  findJob: id => jobs.get(id), describeJob: describe,
+  findJob: readJob, describeJob: describe,
   processingStatus: async () => {
     const ffmpeg = await ffmpegCapabilities();
     return { busy: Boolean(activeJob), ffmpeg: ffmpeg.available, ffmpegVersion: ffmpeg.version,
@@ -75,7 +101,59 @@ async function media(id) {
   const meta = JSON.parse(await readFile(path.join(mediaRoot, id + '.json'), 'utf8'));
   return { ...meta, path: path.join(mediaRoot, id + '.bin') };
 }
-function describe(job) { return { id: job.id, type: job.type, state: job.state, progress: job.progress, indeterminate: job.indeterminate === true, message: job.message, result: job.result, error: job.error }; }
+function describe(job) { return { id: job.id, type: job.type, state: job.state, progress: job.progress, indeterminate: job.indeterminate === true, message: job.message, result: job.result, error: job.error, reconciliationRequired: job.reconciliationRequired }; }
+const lifecycleRoot = path.join(dataRoot, 'job-lifecycle');
+async function writeJob(job) {
+  const filename = path.join(lifecycleRoot, `${job.id}.json`);
+  await guardWorkspacePath(dataRoot, filename);
+  await mkdir(lifecycleRoot, { recursive: true });
+  await atomicJson(filename, describe(job));
+}
+async function registerJob(job) {
+  if (activeJob) throw Object.assign(new Error('Another processing job is active.'), { status: 409 });
+  activeJob = job.id;
+  jobs.set(job.id, job);
+  try { await writeJob(job); }
+  catch (error) {
+    jobs.delete(job.id);
+    activeJob = null;
+    throw Object.assign(new Error('Could not record the job before processing.'), { status: 503, cause: error });
+  }
+}
+async function finishJob(job) {
+  try { await writeJob(job); }
+  catch (error) {
+    job.reconciliationRequired = true;
+    job.message += ' · Cần đối soát nhật ký tác vụ.';
+    console.error('Job lifecycle write failed:', job.id, error.code);
+  } finally {
+    if (activeJob === job.id) activeJob = null;
+  }
+}
+async function readJob(id) {
+  if (!uuid(id)) return null;
+  if (jobs.has(id)) return jobs.get(id);
+  const filename = path.join(lifecycleRoot, `${id}.json`);
+  await guardWorkspacePath(dataRoot, filename);
+  try {
+    const saved = JSON.parse(await readFile(filename, 'utf8'));
+    if (saved.id !== id || typeof saved.state !== 'string') throw new Error('Invalid job record.');
+    if (saved.state === 'done' && ['album-render', 'album-transition', 'source-preview', 'source-difference', 'audio-tools', 'short'].includes(saved.type)) {
+      const folder = path.join(jobsRoot, id);
+      await guardWorkspacePath(dataRoot, folder);
+      const available = await stat(folder).then(info => info.isDirectory(), error => {
+        if (error.code === 'ENOENT') return false;
+        throw error;
+      });
+      if (!available) return { ...saved, state: 'expired', result: undefined, message: 'Tệp đầu ra đã được dọn hoặc không còn trong workspace.' };
+    }
+    return saved.state !== 'running' ? saved : { ...saved, state: 'interrupted', result: undefined, reconciliationRequired: true,
+      error: 'Processing stopped before a terminal state was recorded. Review the workspace before retrying.' };
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw Object.assign(new Error('Job record unavailable. Review the workspace.'), { status: 503, cause: error });
+  }
+}
 function update(job, progress, message) {
   if (job.state !== 'running') return;
   if (Number.isFinite(progress)) { job.progress = Math.max(job.progress || 0, Math.min(99, progress)); job.indeterminate = false; }
@@ -121,7 +199,7 @@ async function startJob(type, payload, origin) {
   const job = { id: randomUUID(), type, state: 'running', progress: 0, message: 'Đang chuẩn bị âm thanh', controller: new AbortController() };
   const folder = path.join(jobsRoot, job.id); await mkdir(folder, { recursive: true });
   if (activeJob) { await rm(folder, { recursive: true, force: true }); throw new Error('Đang có tác vụ xử lý. Hãy chờ hoàn tất hoặc hủy tác vụ hiện tại.'); }
-  jobs.set(job.id, job); activeJob = job.id;
+  await registerJob(job);
   const pcmPath = path.join(folder, 'audio.f32');
   const signal = job.controller.signal;
   (async () => {
@@ -161,7 +239,7 @@ async function startJob(type, payload, origin) {
       job.state = 'done'; job.progress = 100; job.message = type === 'align' ? 'Đã căn xong từng từ' : 'Video MP4 đã sẵn sàng';
     } catch (error) { job.state = signal.aborted ? 'cancelled' : 'failed'; job.error = signal.aborted ? 'Đã hủy tác vụ.' : error.message; job.message = job.error; }
     finally {
-      if (activeJob === job.id) activeJob = null;
+      await finishJob(job);
       await rm(pcmPath, { force: true }).catch(() => {});
       if (job.state !== 'done' && job.outputPath) await rm(job.outputPath, { force: true }).catch(() => {});
       if (type === 'align' || job.state !== 'done') await rm(folder, { recursive: true, force: true }).catch(() => {});
@@ -196,7 +274,7 @@ async function startAudioTool(payload) {
   const job = { id: randomUUID(), type: 'audio-tools', state: 'running', progress: 0, message: 'Đang chuẩn bị file âm thanh', controller: new AbortController() };
   const folder = path.join(jobsRoot, job.id); await mkdir(folder, { recursive: true });
   if (activeJob) { await rm(folder, { recursive: true, force: true }); throw new Error('Đang có tác vụ xử lý. Hãy chờ hoàn tất hoặc hủy tác vụ hiện tại.'); }
-  jobs.set(job.id, job); activeJob = job.id;
+  await registerJob(job);
   const signal = job.controller.signal;
   (async () => {
     try {
@@ -258,7 +336,7 @@ async function startAudioTool(payload) {
       job.state = 'done'; job.progress = 100; job.indeterminate = false; job.message = tool === 'analyze' ? 'Đã phân tích xong' : tool === 'master' ? 'Đã chuẩn hóa xong' : 'Âm thanh đã sẵn sàng';
     } catch (error) { job.state = signal.aborted ? 'cancelled' : 'failed'; job.error = signal.aborted ? 'Đã hủy tác vụ.' : error.message; job.message = job.error; }
     finally {
-      if (activeJob === job.id) activeJob = null;
+      await finishJob(job);
       if (job.state !== 'done' || tool === 'analyze') await rm(folder, { recursive: true, force: true }).catch(() => {});
       await removeTemporaryMedia(sources).catch(() => {});
     }
@@ -275,7 +353,7 @@ async function startShortJob(payload) {
   const job = { id: randomUUID(), type: 'short', state: 'running', progress: 0, message: 'Đang chuẩn bị cắt short', controller: new AbortController() };
   const folder = path.join(jobsRoot, job.id); await mkdir(folder, { recursive: true });
   if (activeJob) { await rm(folder, { recursive: true, force: true }); throw new Error('Đang có tác vụ xử lý. Hãy chờ hoàn tất hoặc hủy tác vụ hiện tại.'); }
-  jobs.set(job.id, job); activeJob = job.id;
+  await registerJob(job);
   const signal = job.controller.signal;
   (async () => {
     try {
@@ -285,7 +363,7 @@ async function startShortJob(payload) {
       job.state = 'done'; job.progress = 100; job.indeterminate = false; job.message = 'Đã cắt short xong';
     } catch (error) { job.state = signal.aborted ? 'cancelled' : 'failed'; job.error = signal.aborted ? 'Đã hủy tác vụ.' : error.message; job.message = job.error; }
     finally {
-      if (activeJob === job.id) activeJob = null;
+      await finishJob(job);
       if (job.state !== 'done') await rm(folder, { recursive: true, force: true }).catch(() => {});
       await removeTemporaryMedia([source]).catch(() => {});
     }
@@ -294,7 +372,8 @@ async function startShortJob(payload) {
 }
 
 
-function serveSourceAudio(request, response, filename, type) {
+async function serveSourceAudio(request, response, filename, type) {
+  await guardWorkspacePath(dataRoot, filename);
   return stat(filename).then(info => {
     const range = request.headers.range?.match(/^bytes=(\d+)-(\d*)$/);
     const start = range ? Number(range[1]) : 0; const end = range && range[2] ? Math.min(info.size - 1, Number(range[2])) : info.size - 1;
@@ -307,18 +386,19 @@ function serveSourceAudio(request, response, filename, type) {
 async function startAlbumTransition(id, payload) {
   const album = await albumStore.read(id);
   if (album.revision !== payload.revision) throw Object.assign(new Error('Album revision conflict.'), { status: 409 });
-  const index = album.tracks.findIndex(track => track.id === payload.beforeId);
-  if (index < 0 || album.tracks[index + 1]?.id !== payload.afterId) {
-    throw Object.assign(new Error('Choose adjacent locked tracks.'), { status: 400 });
+  const draft = payload.roster === 'draft';
+  const roster = draft ? (album.draftTracks ?? []).map(track => ({ ...track, id: track.takeId })) : album.tracks;
+  const index = roster.findIndex(track => track.id === payload.beforeId);
+  if (index < 0 || roster[index + 1]?.id !== payload.afterId) {
+    throw Object.assign(new Error('Choose an adjacent pair from the same roster.'), { status: 400 });
   }
   if (activeJob) throw Object.assign(new Error('Another processing job is active.'), { status: 409 });
   const job = { id: randomUUID(), type: 'album-transition', state: 'running', progress: 0,
     message: 'Đang trích đoạn nghe', controller: new AbortController() };
   const signal = job.controller.signal;
   const folder = path.join(jobsRoot, job.id);
-  const pair = album.tracks.slice(index, index + 2);
-  jobs.set(job.id, job);
-  activeJob = job.id;
+  const pair = roster.slice(index, index + 2);
+  await registerJob(job);
   (async () => {
     try {
       await mkdir(folder, { recursive: true });
@@ -326,23 +406,36 @@ async function startAlbumTransition(id, payload) {
       for (const [side, track] of pair.entries()) {
         const name = side ? 'head.wav' : 'tail.wav';
         const clip = path.join(folder, name);
-        const input = albumStore.audio(id, track.id);
+        let input;
+        if (draft) {
+          await guardWorkspacePath(dataRoot, sourceStore.sourceFile(track.sourceId));
+          await guardWorkspacePath(dataRoot, sourceStore.backupFile(track.sourceId));
+          const record = await sourceStore.read(track.sourceId);
+          const take = record?.takes.find(item => item.id === track.takeId && !item.rejected);
+          if (!take) throw new Error('Draft take unavailable.');
+          input = sourceStore.takePath(track.sourceId, take);
+        } else {
+          input = albumStore.audio(id, track.id);
+        }
+        await guardWorkspacePath(dataRoot, input);
         const measured = await quickMetrics(input, signal);
         const seconds = Math.min(24, measured.duration);
         if (!seconds || seconds <= 0) throw new Error('Audio duration unavailable.');
         await runFFmpeg(['-n', ...(side ? [] : ['-sseof', String(-seconds)]), ...audioInputArgs(input),
           '-map', '0:a:0', '-vn', '-t', String(seconds), '-ar', '48000', '-ac', '2', ...audioOutputArgs('wavFloat32'), clip], signal);
-        clips.push({ trackId: track.id, title: track.title, lufs: measured.lufs, url: `/api/jobs/${job.id}/transition/${name}` });
+        clips.push({ trackId: track.id, sourceId: track.sourceId, assetId: draft ? track.takeId : track.versionId,
+          title: track.title, targetLufs: track.targetLufs ?? null, lufs: measured.lufs,
+          url: `/api/jobs/${job.id}/transition/${name}` });
         update(job, (side + 1) * 45, 'Đang chuẩn bị nghe chuyển bài');
       }
       signal.throwIfAborted();
-      job.result = { revision: album.revision, clips };
+      job.result = { revision: album.revision, roster: draft ? 'draft' : 'locked', clips };
       job.state = 'done'; job.progress = 100; job.message = 'Sẵn sàng nghe thử';
     } catch (error) {
       job.state = signal.aborted ? 'cancelled' : 'failed';
       job.error = error.message; job.message = job.error;
       await rm(folder, { recursive: true, force: true }).catch(() => {});
-    } finally { if (activeJob === job.id) activeJob = null; }
+    } finally { await finishJob(job); }
   })();
   return describe(job);
 }
@@ -362,8 +455,7 @@ async function startAlbumRender(id, payload) {
   if (activeJob) throw Object.assign(new Error('Another processing job is active.'), { status: 409 });
   const job = { id: randomUUID(), type: 'album-render', state: 'running', progress: 0,
     message: 'Đang chuẩn bị album', controller: new AbortController() };
-  jobs.set(job.id, job);
-  activeJob = job.id;
+  await registerJob(job);
   const folder = path.join(jobsRoot, job.id);
   const workDir = path.join(folder, 'work');
   const signal = job.controller.signal;
@@ -401,7 +493,7 @@ async function startAlbumRender(id, payload) {
     } finally {
       await rm(job.state === 'done' ? workDir : folder, { recursive: true, force: true }).catch(() => {});
       if (background?.temporary) await removeTemporaryMedia([background]).catch(() => {});
-      if (activeJob === job.id) activeJob = null;
+      await finishJob(job);
     }
   })();
   return describe(job);
@@ -419,7 +511,7 @@ async function startSourceDifference(sourceId, payload) {
   const folder = path.join(jobsRoot, job.id);
   const workDir = path.join(folder, 'work');
   const signal = job.controller.signal;
-  jobs.set(job.id, job); activeJob = job.id;
+  await registerJob(job);
   (async () => {
     try {
       await mkdir(workDir, { recursive: true });
@@ -438,7 +530,7 @@ async function startSourceDifference(sourceId, payload) {
       job.error = error.message; job.message = job.error;
     } finally {
       await rm(job.state === 'done' ? workDir : folder, { recursive: true, force: true }).catch(() => {});
-      if (activeJob === job.id) activeJob = null;
+      await finishJob(job);
     }
   })();
   return describe(job);
@@ -454,7 +546,7 @@ async function startSourceAnalyze(sourceId, payload) {
   const inputPath = targetType === 'take' ? sourceStore.takePath(sourceId, target) : sourceStore.versionPath(sourceId, target);
   if (activeJob) throw new Error('Đang có tác vụ xử lý. Hãy chờ hoặc hủy tác vụ hiện tại.');
   const job = { id: randomUUID(), type: 'source-analyze', state: 'running', progress: 0, message: 'Đang chuẩn bị đo chất lượng', controller: new AbortController() };
-  jobs.set(job.id, job); activeJob = job.id; const signal = job.controller.signal; const workDir = sourceStore.tmpPath(sourceId, job.id);
+  await registerJob(job); const signal = job.controller.signal; const workDir = sourceStore.tmpPath(sourceId, job.id);
   (async () => {
     try {
       await mkdir(workDir, { recursive: true });
@@ -471,7 +563,7 @@ async function startSourceAnalyze(sourceId, payload) {
       }
       job.state = 'done'; job.progress = 100; job.indeterminate = false; job.message = 'Đã đo xong chất lượng';
     } catch (error) { job.state = signal.aborted ? 'cancelled' : 'failed'; job.error = signal.aborted ? 'Đã hủy tác vụ.' : error.message; job.message = job.error; }
-    finally { if (activeJob === job.id) activeJob = null; await rm(workDir, { recursive: true, force: true }).catch(() => {}); }
+    finally { await finishJob(job); await rm(workDir, { recursive: true, force: true }).catch(() => {}); }
   })();
   return describe(job);
 }
@@ -509,8 +601,7 @@ async function startSourceVersion(sourceId, payload) {
   const job = { id: randomUUID(), type: preview ? 'source-preview' : 'source-version', state: 'running', progress: 0, message: 'Đang chuẩn bị render version', controller: new AbortController() };
   const folder = path.join(jobsRoot, job.id);
   const workDir = preview ? path.join(folder, 'work') : sourceStore.tmpPath(sourceId, job.id);
-  jobs.set(job.id, job);
-  activeJob = job.id;
+  await registerJob(job);
   const signal = job.controller.signal;
   let allocation;
   let completed = false;
@@ -576,7 +667,7 @@ async function startSourceVersion(sourceId, payload) {
       job.state = 'done'; job.progress = 100; job.indeterminate = false; job.message = 'Version đã sẵn sàng'; completed = true;
     } catch (error) { job.state = signal.aborted ? 'cancelled' : 'failed'; job.error = signal.aborted ? 'Đã hủy tác vụ.' : error.message; job.message = job.error; }
     finally {
-      if (activeJob === job.id) activeJob = null;
+      await finishJob(job);
       if (!completed && preview) await rm(folder, { recursive: true, force: true }).catch(() => {});
       if (!completed && !preview && allocation) await rm(allocation.path, { force: true }).catch(() => {});
       await rm(workDir, { recursive: true, force: true }).catch(() => {});
@@ -617,7 +708,7 @@ async function startReferenceJob(payload) {
   if (sources.some(source => !source.type.startsWith('audio/'))) throw new Error('Reference chỉ nhận file âm thanh.');
   if (activeJob) throw new Error('Đang có tác vụ xử lý. Hãy chờ hoặc hủy tác vụ hiện tại.');
   const job = { id: randomUUID(), type: 'reference-analyze', state: 'running', progress: 0, message: 'Đang chuẩn bị reference profile', controller: new AbortController() };
-  const workDir = path.join(referencesRoot, 'tmp', job.id); jobs.set(job.id, job); activeJob = job.id; const signal = job.controller.signal;
+  const workDir = path.join(referencesRoot, 'tmp', job.id); await registerJob(job); const signal = job.controller.signal;
   (async () => {
     try {
       await mkdir(workDir, { recursive: true });
@@ -625,7 +716,7 @@ async function startReferenceJob(payload) {
       const saved = await referenceStore.create({ ...profile, name: name.slice(0, 120), sources: profile.sources.map((item, index) => ({ name: sources[index]?.name || item.name })) });
       job.result = { profile: saved }; job.state = 'done'; job.progress = 100; job.indeterminate = false; job.message = 'Reference profile đã sẵn sàng';
     } catch (error) { job.state = signal.aborted ? 'cancelled' : 'failed'; job.error = signal.aborted ? 'Đã hủy tác vụ.' : error.message; job.message = job.error; }
-    finally { if (activeJob === job.id) activeJob = null; await rm(workDir, { recursive: true, force: true }).catch(() => {}); await removeTemporaryMedia(sources).catch(() => {}); }
+    finally { await finishJob(job); await rm(workDir, { recursive: true, force: true }).catch(() => {}); await removeTemporaryMedia(sources).catch(() => {}); }
   })();
   return describe(job);
 }
@@ -638,7 +729,7 @@ async function startReferenceCompare(profileId, payload) {
   if (activeJob) throw new Error('Đang có tác vụ xử lý. Hãy chờ hoặc hủy tác vụ hiện tại.');
   const inputPath = targetType === 'take' ? sourceStore.takePath(payload.sourceId, target) : sourceStore.versionPath(payload.sourceId, target);
   const job = { id: randomUUID(), type: 'reference-compare', state: 'running', progress: 0, message: 'Đang phân tích dải tần target', controller: new AbortController() };
-  const workDir = path.join(referencesRoot, 'tmp', job.id); jobs.set(job.id, job); activeJob = job.id; const signal = job.controller.signal;
+  const workDir = path.join(referencesRoot, 'tmp', job.id); await registerJob(job); const signal = job.controller.signal;
   (async () => {
     try {
       const targetProfile = await analyzeReference({ inputPaths: [inputPath], outputDir: workDir, signal, progress: (value, message) => update(job, value, message) });
@@ -647,7 +738,7 @@ async function startReferenceCompare(profileId, payload) {
       job.result = { profile: { id: profile.id, name: profile.name }, target: { type: targetType, id: target.id, name: target.name || target.label || 'target' }, bands, metrics: { lufs: metric('lufs'), lra: metric('lra'), truePeakDb: metric('truePeakDb'), crestDb: metric('crestDb'), stereoCorrelation: metric('stereoCorrelation') }, targetMetrics: { lufs: targetProfile.lufs, truePeakDb: targetProfile.truePeakDb, crestDb: targetProfile.crestDb, stereoCorrelation: targetProfile.stereoCorrelation }, profileMetrics: { lufs: profile.lufs, truePeakDb: profile.truePeakDb, crestDb: profile.crestDb, stereoCorrelation: profile.stereoCorrelation } };
       job.state = 'done'; job.progress = 100; job.indeterminate = false; job.message = 'Đã so sánh reference';
     } catch (error) { job.state = signal.aborted ? 'cancelled' : 'failed'; job.error = signal.aborted ? 'Đã hủy tác vụ.' : error.message; job.message = job.error; }
-    finally { if (activeJob === job.id) activeJob = null; await rm(workDir, { recursive: true, force: true }).catch(() => {}); }
+    finally { await finishJob(job); await rm(workDir, { recursive: true, force: true }).catch(() => {}); }
   })();
   return describe(job);
 }
@@ -659,13 +750,13 @@ async function startSourceSection(sourceId, payload) {
   if (activeJob) throw new Error('Đang có tác vụ xử lý. Hãy chờ hoặc hủy tác vụ hiện tại.');
   const inputPath = targetType === 'take' ? sourceStore.takePath(sourceId, target) : sourceStore.versionPath(sourceId, target);
   const job = { id: randomUUID(), type: 'source-section', state: 'running', progress: 0, message: 'Đang đọc năng lượng theo section', controller: new AbortController() };
-  const workDir = sourceStore.tmpPath(sourceId, job.id); jobs.set(job.id, job); activeJob = job.id; const signal = job.controller.signal;
+  const workDir = sourceStore.tmpPath(sourceId, job.id); await registerJob(job); const signal = job.controller.signal;
   (async () => {
     try {
       await mkdir(workDir, { recursive: true }); const result = await analyzeSections({ inputPath, tempPath: path.join(workDir, 'section.f32'), runFFmpeg, signal, onProgress: (value, message) => update(job, value, message) });
       job.result = { ...result, target: { type: targetType, id: target.id, name: target.name || target.label || 'target' } }; job.state = 'done'; job.progress = 100; job.indeterminate = false; job.message = 'Đã phân tích section';
     } catch (error) { job.state = signal.aborted ? 'cancelled' : 'failed'; job.error = signal.aborted ? 'Đã hủy tác vụ.' : error.message; job.message = job.error; }
-    finally { if (activeJob === job.id) activeJob = null; await rm(workDir, { recursive: true, force: true }).catch(() => {}); }
+    finally { await finishJob(job); await rm(workDir, { recursive: true, force: true }).catch(() => {}); }
   })();
   return describe(job);
 }
@@ -680,7 +771,7 @@ async function startSourceVocalQc(sourceId, payload) {
   if (activeJob) throw new Error('Đang có tác vụ xử lý. Hãy chờ hoặc hủy tác vụ hiện tại.');
   const inputPath = targetType === 'take' ? sourceStore.takePath(sourceId, target) : sourceStore.versionPath(sourceId, target);
   const job = { id: randomUUID(), type: 'source-vocal-qc', state: 'running', progress: 0, message: 'Đang chuẩn bị QC vocal', controller: new AbortController() };
-  const workDir = sourceStore.tmpPath(sourceId, job.id); jobs.set(job.id, job); activeJob = job.id; const signal = job.controller.signal;
+  const workDir = sourceStore.tmpPath(sourceId, job.id); await registerJob(job); const signal = job.controller.signal;
   (async () => {
     try {
       await mkdir(workDir, { recursive: true }); const mixPath = path.join(workDir, 'mix.f32');
@@ -694,7 +785,7 @@ async function startSourceVocalQc(sourceId, payload) {
       job.result = { ...analysis, target: { type: targetType, id: target.id, name: target.name || target.label || 'target' } };
       job.state = 'done'; job.progress = 100; job.indeterminate = false; job.message = 'Đã QC vocal';
     } catch (error) { job.state = signal.aborted ? 'cancelled' : 'failed'; job.error = signal.aborted ? 'Đã hủy tác vụ.' : error.message; job.message = job.error; }
-    finally { if (activeJob === job.id) activeJob = null; await rm(workDir, { recursive: true, force: true }).catch(() => {}); }
+    finally { await finishJob(job); await rm(workDir, { recursive: true, force: true }).catch(() => {}); }
   })();
   return describe(job);
 }
@@ -705,7 +796,7 @@ async function startTakeCompare(sourceId) {
   if (source.takes.length > 8) throw new Error('Chỉ so sánh tối đa 8 take.');
   if (activeJob) throw new Error('Đang có tác vụ xử lý. Hãy chờ hoặc hủy tác vụ hiện tại.');
   const job = { id: randomUUID(), type: 'source-compare-takes', state: 'running', progress: 0, message: 'Đang chuẩn bị so sánh take', controller: new AbortController() };
-  const workDir = sourceStore.tmpPath(sourceId, job.id); jobs.set(job.id, job); activeJob = job.id; const signal = job.controller.signal;
+  const workDir = sourceStore.tmpPath(sourceId, job.id); await registerJob(job); const signal = job.controller.signal;
   (async () => {
     try {
       await mkdir(workDir, { recursive: true });
@@ -723,7 +814,7 @@ async function startTakeCompare(sourceId) {
       job.result = { referenceTakeId: source.takes[0].id, takes: results.map(item => ({ ...item, id: source.takes[item.index].id, name: source.takes[item.index].name, rejected: source.takes[item.index].rejected })) };
       job.state = 'done'; job.progress = 100; job.indeterminate = false; job.message = 'Đã xếp hạng take';
     } catch (error) { job.state = signal.aborted ? 'cancelled' : 'failed'; job.error = signal.aborted ? 'Đã hủy tác vụ.' : error.message; job.message = job.error; }
-    finally { if (activeJob === job.id) activeJob = null; await rm(workDir, { recursive: true, force: true }).catch(() => {}); }
+    finally { await finishJob(job); await rm(workDir, { recursive: true, force: true }).catch(() => {}); }
   })();
   return describe(job);
 }
@@ -746,7 +837,7 @@ export async function handleApi(request, response, url) {
       try { separationModel = (await stat(path.join(root, 'models', 'htdemucs-onnx', 'htdemucs_fp16weights.onnx'))).size > 150 * 1024 * 1024; } catch {}
       try { await browserPath(); browser = true; } catch {}
       const settings = await projectStore.settings();
-      json(response, 200, { ok: true, version: '0.3.0', projectStorage: true, model, separationModel, browser, ffmpeg: (await ffmpegCapabilities()).available, engine: 'Omni CTC 300M v2', providers: availableProviders(), defaultProvider: availableProviders().includes(settings.computeProvider) ? settings.computeProvider : 'auto', activeJob: activeJob ? describe(jobs.get(activeJob)) : null });
+      json(response, 200, { ok: true, version: packageMetadata.version, projectStorage: true, model, separationModel, browser, ffmpeg: (await ffmpegCapabilities()).available, engine: 'Omni CTC 300M v2', providers: availableProviders(), defaultProvider: availableProviders().includes(settings.computeProvider) ? settings.computeProvider : 'auto', activeJob: activeJob ? describe(jobs.get(activeJob)) : null });
     } else if (request.method === 'GET' && url.pathname === '/api/albums') {
       json(response, 200, { albums: await albumStore.list() });
     } else if (request.method === 'POST' && url.pathname === '/api/albums') {
@@ -766,6 +857,10 @@ export async function handleApi(request, response, url) {
       json(response, 201, await albumStore.lock(url.pathname.split('/')[3], await bodyJson(request)));
     } else if (request.method === 'POST' && /^\/api\/albums\/[a-f0-9-]+\/transition$/.test(url.pathname)) {
       json(response, 202, await startAlbumTransition(url.pathname.split('/')[3], await bodyJson(request)));
+    } else if (request.method === 'POST' && /^\/api\/albums\/[a-f0-9-]+\/listening-note$/.test(url.pathname)) {
+      json(response, 200, await albumStore.transitionNote(url.pathname.split('/')[3], await bodyJson(request)));
+    } else if (request.method === 'GET' && /^\/api\/albums\/[a-f0-9-]+\/quality-profile$/.test(url.pathname)) {
+      json(response, 200, await albumStore.qualityProfile(url.pathname.split('/')[3]));
     } else if (request.method === 'POST' && /^\/api\/albums\/[a-f0-9-]+\/render$/.test(url.pathname)) {
       json(response, 202, await startAlbumRender(url.pathname.split('/')[3], await bodyJson(request)));
     } else if (request.method === 'POST' && url.pathname === '/api/effects/precision-safety') {
@@ -797,8 +892,9 @@ export async function handleApi(request, response, url) {
       const id = url.pathname.split('/')[3]; const record = await sourceStore.read(id);
       if (!record) throw Object.assign(new Error('Không tìm thấy Nguồn nhạc.'), { status: 404 });
       const summary = await sourceStore.summary(id);
-      json(response, 200, { ...record, ...summary, pendingVersionApprovals: record.versions
-        .filter(version => approvalRequests.has(`${id}/${version.id}`)).map(version => version.id) });
+      const pending = await Promise.all(record.versions.map(async version =>
+        version.id !== record.approvedVersionId && await approvalRequests.get(id, version.id) ? version.id : null));
+      json(response, 200, { ...record, ...summary, pendingVersionApprovals: pending.filter(Boolean) });
     } else if (request.method === 'PUT' && /^\/api\/sources\/[a-f0-9-]+$/.test(url.pathname)) {
       const id = url.pathname.split('/')[3]; const value = await bodyJson(request);
       json(response, 200, await sourceStore.save(id, value.patch || value, value.expectedRevision));
@@ -851,11 +947,31 @@ export async function handleApi(request, response, url) {
     } else if (request.method === 'POST' && /^\/api\/sources\/[a-f0-9-]+\/versions\/[a-f0-9-]+\/approve$/.test(url.pathname)) {
       const parts = url.pathname.split('/'); const value = await bodyJson(request);
       const approved = await sourceStore.approve(parts[3], parts[5], value.approved !== false, value.expectedRevision);
-      approvalRequests.delete(`${parts[3]}/${parts[5]}`);
+      const approvalRequestCleared = await approvalRequests.delete(parts[3], parts[5])
+        .then(() => true, () => false);
       await audit({ actor: 'local-ui', operation: 'manual-approval', sourceId: parts[3], versionId: parts[5],
-        inputRevision: value.expectedRevision, outputRevision: approved.revision, approved: value.approved !== false })
+        inputRevision: value.expectedRevision, outputRevision: approved.revision, approved: value.approved !== false, approvalRequestCleared })
         .catch(error => console.error('Audit write failed:', error.code));
       json(response, 200, approved);
+    } else if (request.method === 'GET' && /^\/api\/sources\/[a-f0-9-]+\/versions\/[a-f0-9-]+\/export\/(audio|chain)$/.test(url.pathname)) {
+      const [, , , sourceId, , versionId, , output] = url.pathname.split('/');
+      await guardWorkspacePath(dataRoot, sourceStore.sourceFile(sourceId));
+      await guardWorkspacePath(dataRoot, sourceStore.backupFile(sourceId));
+      const record = await sourceStore.read(sourceId);
+      const version = record?.versions.find(item => item.id === versionId);
+      if (!version || record.approvedVersionId !== versionId) {
+        throw Object.assign(new Error('Duyệt version trước khi xuất bản đã xử lý.'), { status: 409 });
+      }
+      const filename = sourceStore.versionPath(sourceId, version);
+      await guardWorkspacePath(dataRoot, filename);
+      if (output === 'chain') {
+        json(response, 200, { sourceId, takeId: version.takeId, versionId, sourceRevision: record.revision,
+          sha256: await audioChecksum(filename), steps: version.steps, metrics: version.metrics });
+      } else {
+        response.setHeader('Content-Disposition', `attachment; filename="approved-${versionId}.wav"`);
+        await serveSourceAudio(request, response, filename, 'audio/wav');
+      }
+      return true;
     } else if (request.method === 'GET' && /^\/api\/sources\/[a-f0-9-]+\/versions\/[a-f0-9-]+\/audio$/.test(url.pathname)) {
       const parts = url.pathname.split('/'); const record = await sourceStore.read(parts[3]);
       const version = record?.versions.find(item => item.id === parts[5]); if (!version) throw Object.assign(new Error('Không tìm thấy version.'), { status: 404 });
@@ -970,13 +1086,13 @@ export async function handleApi(request, response, url) {
     } else if (request.method === 'POST' && ['/api/align', '/api/export'].includes(url.pathname)) {
       json(response, 202, await startJob(url.pathname.endsWith('align') ? 'align' : 'export', await bodyJson(request), origin));
     } else if (request.method === 'GET' && /^\/api\/jobs\/[a-f0-9-]+$/.test(url.pathname)) {
-      const job = jobs.get(url.pathname.split('/').at(-1)); if (!job) throw new Error('Không tìm thấy tác vụ.'); json(response, 200, describe(job));
+      const job = await readJob(url.pathname.split('/').at(-1)); if (!job) throw new Error('Không tìm thấy tác vụ.'); json(response, 200, describe(job));
     } else if (request.method === 'POST' && /^\/api\/jobs\/[a-f0-9-]+\/cancel$/.test(url.pathname)) {
-      const job = jobs.get(url.pathname.split('/')[3]); if (!job) throw new Error('Không tìm thấy tác vụ.');
+      const job = await readJob(url.pathname.split('/')[3]); if (!job) throw new Error('Không tìm thấy tác vụ.');
       if (job.state === 'running') { job.message = 'Đang hủy tác vụ…'; job.controller.abort(); } json(response, 200, describe(job));
     } else if (request.method === 'GET' && /^\/api\/jobs\/[a-f0-9-]+\/album\/(audio|video|preview|qc)$/.test(url.pathname)) {
       const [, , , id, , output] = url.pathname.split('/');
-      const job = jobs.get(id);
+      const job = await readJob(id);
       if (job?.type !== 'album-render' || job.state !== 'done') throw Object.assign(new Error('Album output unavailable.'), { status: 404 });
       const extension = job.result.extension;
       if (output === 'video' || output === 'preview') {
@@ -990,21 +1106,21 @@ export async function handleApi(request, response, url) {
       return true;
     } else if (request.method === 'GET' && /^\/api\/jobs\/[a-f0-9-]+\/difference\.wav$/.test(url.pathname)) {
       const id = url.pathname.split('/')[3];
-      const job = jobs.get(id);
+      const job = await readJob(id);
       if (job?.type !== 'source-difference' || job.state !== 'done') throw Object.assign(new Error('Difference unavailable.'), { status: 404 });
       await serveSourceAudio(request, response, path.join(jobsRoot, id, 'difference.wav'), 'audio/wav'); return true;
     } else if (request.method === 'GET' && /^\/api\/jobs\/[a-f0-9-]+\/transition\/(head|tail)\.wav$/.test(url.pathname)) {
       const id = url.pathname.split('/')[3];
-      const job = jobs.get(id);
+      const job = await readJob(id);
       if (job?.type !== 'album-transition' || job.state !== 'done') throw Object.assign(new Error('Preview unavailable.'), { status: 404 });
       await serveSourceAudio(request, response, path.join(jobsRoot, id, url.pathname.endsWith('head.wav') ? 'head.wav' : 'tail.wav'), 'audio/wav'); return true;
     } else if (request.method === 'GET' && /^\/api\/jobs\/[a-f0-9-]+\/source-preview\/(original|processed)$/.test(url.pathname)) {
       const [, , , jobId, , variant] = url.pathname.split('/');
-      const job = jobs.get(jobId);
+      const job = await readJob(jobId);
       if (job?.type !== 'source-preview' || job.state !== 'done') throw Object.assign(new Error('Preview unavailable.'), { status: 404 });
       await serveSourceAudio(request, response, path.join(jobsRoot, jobId, variant === 'original' ? 'original.wav' : 'preview.wav'), 'audio/wav'); return true;
     } else if (request.method === 'GET' && /^\/api\/jobs\/[a-f0-9-]+\/download$/.test(url.pathname)) {
-      const job = jobs.get(url.pathname.split('/')[3]);
+      const job = await readJob(url.pathname.split('/')[3]);
       if (job?.type === 'audio-tools' && job.state === 'done') {
         const file = job.result?.files?.find(item => item.key === url.searchParams.get('file'));
         if (!file) throw new Error('Không tìm thấy file âm thanh này.');

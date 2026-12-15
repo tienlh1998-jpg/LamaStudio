@@ -39,6 +39,15 @@ export function buildPlan(args, report) {
   if (Number.isFinite(metrics.hfRatio) && metrics.hfRatio >= .10) {
     add('hfRatio', metrics.hfRatio, 'Elevated high-frequency share in sampled audio.', 'Mix brightness does not establish vocal harshness.');
   }
+  const upperBand = report.spectralBalance;
+  const upperIndex = upperBand?.edgesHz?.findIndex(edge => edge === 5000);
+  const upperRatio = upperIndex >= 0 && upperBand.edgesHz[upperIndex + 1] === 10000
+    ? upperBand.fractions?.[upperIndex] : null;
+  if (Number.isFinite(upperRatio) && upperRatio >= .45) {
+    add('upperBandShare', upperRatio, 'Strong 5–10 kHz energy in the decoded mix.',
+      'Intentional brightness, instruments and vocal energy can overlap. Listen before deciding whether to process.',
+      { classification: 'MEASURED', method: upperBand.method, windows: upperBand.windows, interval: report.coverage?.fullFile });
+  }
   if (Number.isFinite(metrics.truePeakDb) && metrics.truePeakDb >= -.5) {
     add('truePeakDb', metrics.truePeakDb, 'Limited true-peak headroom.', 'Gain or limiting can alter the intended presentation.');
   }
@@ -71,13 +80,24 @@ export function buildPlan(args, report) {
   }
   const optionalTrialChain = ['TRIAL_RECOMMENDED', 'PROCESSING_RECOMMENDED', 'LISTENING_REVIEW_REQUIRED'].includes(decision)
     && trials.length ? normalizeSteps(trials) : [];
+  const detectedRegions = findings.flatMap(item => item.evidence?.regions?.slice(0, 2) ?? []);
+  const interval = report.coverage?.fullFile;
+  const listeningCheckpoints = detectedRegions.map(region => ({
+    ...region, guidance: 'Compare the original, matched trial and difference at this detected region.'
+  }));
+  if (findings.length && Number.isFinite(interval?.start) && Number.isFinite(interval?.end) && interval.end > interval.start) {
+    const span = interval.end - interval.start;
+    const start = interval.start + Math.max(0, (span - 8) / 2);
+    listeningCheckpoints.push({ start, end: Math.min(start + 8, interval.end), kind: 'representative',
+      guidance: 'Choose active music here or elsewhere in the take. Compare matched playback and listen for changes to the mix.' });
+  }
   return {
     schemaVersion: 2, sourceId: args.sourceId, takeId: args.takeId, sourceRevision: args.revision,
     reportId: args.reportId, intent: args.intent, decision, reason, evidence: findings,
     confidence: decision === 'INSUFFICIENT_EVIDENCE' ? 'low' : 'conditional',
     analysisLimitations: limitations, expectedBenefit: optionalTrialChain.length ? 'Evaluate a specific finding with a reversible comparison.' : null,
     risks: findings.map(item => item.risk), defaultEffectChain: [], optionalTrialChain,
-    listeningCheckpoints: findings.flatMap(item => item.evidence?.regions?.slice(0, 2) ?? []),
+    listeningCheckpoints,
     requiredApproval: { trial: 'explicit user selection', adoption: 'manual source approval' },
     recommendedNextAction: nextAction,
     findings, steps: [], approvalRequired: true, defaultChoice: 'keep-original'

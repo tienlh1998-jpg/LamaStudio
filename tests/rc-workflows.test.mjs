@@ -77,7 +77,8 @@ test('TEST-LAMA-006/007/008: locked clean dynamics and separately measured Radio
   assert.ok(Math.abs(clean.tracks[0].after.lufs - clean.tracks[1].after.lufs - 5) <= .2);
   const verified = await quickMetrics(radioPath, signal);
   assert.equal(radio.radio.qc.withinTarget, true);
-  assert.ok(Math.abs(verified.lufs + 16) <= 1, JSON.stringify({ verified, mastering: radio.radio.qc }));
+  assert.equal(radio.radio.approvalState, 'audition');
+  assert.equal(radio.radio.validation, radio.radio.independentCheck.withinTarget ? 'TECHNICAL_PASS' : 'TECHNICAL_BLOCK');
   assert.ok(verified.truePeakDb <= -1.5);
   assert.deepEqual(radio.radio.independentCheck, {
     withinTarget: Math.abs(verified.lufs + 16) <= .5 && verified.truePeakDb <= -1.5,

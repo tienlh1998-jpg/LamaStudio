@@ -2,7 +2,7 @@ import { compileEffect, normalizeSteps } from './effect-registry.mjs';
 import { audioInputArgs } from './audio-format.mjs';
 import { copyFile, mkdir, readFile, readdir, rm, stat, statfs, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { z } from 'zod';
 import { atomicJson } from './project-store.mjs';
@@ -18,6 +18,11 @@ const adjustment = z.strictObject({
   targetLufs: z.union([z.literal(-14), z.literal(-16), z.literal(-23), z.null()]).default(null)
 });
 const trackEdit = z.strictObject({ id: UUID, title, ...adjustment.shape });
+const noteRequest = z.strictObject({
+  revision: z.number().int().positive(), roster: z.enum(['draft', 'locked']),
+  beforeId: UUID, afterId: UUID, settings: z.tuple([seconds, seconds, seconds, seconds]),
+  mono: z.boolean(), matched: z.boolean(), note: z.string().max(4000).optional()
+});
 const rate = 48000;
 const samples = seconds => Math.round(seconds * rate);
 const fail = (status, message) => Object.assign(new Error(message), { status });
@@ -46,6 +51,61 @@ export class AlbumStore {
       if (error.code === 'ENOENT') throw fail(404, 'Album not found.');
       throw error;
     }
+  }
+  async transitionNote(id, value) {
+    const { note, ...context } = validated(noteRequest, value);
+    const album = await this.read(id);
+    const tracks = context.roster === 'draft'
+      ? (album.draftTracks ?? []).map(track => ({ ...track, id: track.takeId })) : album.tracks;
+    const index = tracks.findIndex(track => track.id === context.beforeId);
+    if (context.revision !== album.revision || index < 0 || tracks[index + 1]?.id !== context.afterId) {
+      throw fail(409, 'Album revision or transition changed.');
+    }
+    const assets = tracks.slice(index, index + 2).map(track => ({
+      sourceId: track.sourceId, takeId: track.takeId, versionId: track.versionId ?? null, targetLufs: track.targetLufs ?? null
+    }));
+    const key = createHash('sha256').update(JSON.stringify({ context, assets })).digest('hex');
+    const directory = path.join(this.folder(id), 'listening-notes');
+    const filename = path.join(directory, `${key}.json`);
+    await guardWorkspacePath(this.dataRoot, filename);
+    if (note !== undefined) {
+      await mkdir(directory, { recursive: true });
+      await atomicJson(filename, { context, assets, note, updatedAt: new Date().toISOString() });
+      return { note };
+    }
+    try { return { note: JSON.parse(await readFile(filename, 'utf8')).note }; }
+    catch (error) { if (error.code === 'ENOENT') return { note: '' }; throw error; }
+  }
+
+  async qualityProfile(id) {
+    const album = await this.read(id);
+    const makeRow = async (track, targetType) => {
+      const targetId = targetType === 'version' ? track.versionId : track.takeId;
+      const base = { title: track.title, sourceId: track.sourceId, targetId, targetType,
+        coverage: null, metrics: {}, spectrum: null };
+      await guardWorkspacePath(this.dataRoot, this.sourceStore.sourceFile(track.sourceId));
+      await guardWorkspacePath(this.dataRoot, this.sourceStore.backupFile(track.sourceId));
+      const source = await this.sourceStore.read(track.sourceId);
+      const reports = source?.reports.filter(item => item.targetId === targetId && item.targetType === targetType) ?? [];
+      for (const item of [...reports].reverse()) {
+        const filename = this.sourceStore.reportPath(track.sourceId, item.id);
+        await guardWorkspacePath(this.dataRoot, filename);
+        const stored = await this.sourceStore.readReport(track.sourceId, item.id).catch(error => {
+          if (error.code === 'ENOENT') return null;
+          throw error;
+        });
+        const report = stored?.report;
+        if (report?.coverage?.scope !== 'full-file') continue;
+        const metrics = Object.fromEntries(['lufs', 'truePeakDb', 'lra', 'crestDb', 'stereoCorrelation'].map(name =>
+          [name, { value: report.metrics?.[name] ?? null, provenance: report.provenance?.[name]?.classification ?? 'UNKNOWN' }]));
+        return { ...base, reportId: item.id, coverage: report.coverage, metrics, spectrum: report.spectralBalance ?? null };
+      }
+      return base;
+    };
+    const locked = [], draft = [];
+    for (const track of album.tracks) locked.push(await makeRow(track, 'version'));
+    for (const track of album.draftTracks ?? []) draft.push(await makeRow(track, 'take'));
+    return { albumId: album.id, revision: album.revision, locked, draft };
   }
   async list() {
     await guardWorkspacePath(this.dataRoot, this.root);
@@ -256,7 +316,9 @@ export async function renderAlbum({ album, scope, workDir, outputPath, format, e
     truePeakDb: qc.truePeakDb
   } : null;
   return { albumId: album.id, revision: album.revision, format, edition, chapters, qc,
-    ...(config ? { radio: { ...config, steps: radioSteps, qc: radioQc, independentCheck } } : {}),
+    ...(config ? { radio: { ...config, steps: radioSteps, qc: radioQc, independentCheck,
+      approvalState: 'audition',
+      validation: radioQc.withinTarget && independentCheck.withinTarget ? 'TECHNICAL_PASS' : 'TECHNICAL_BLOCK' } } : {}),
     timelineFrames: chapters.at(-1).endFrame, sampleRate: rate,
     tracks: staged.map(({ id, title, frames, before, after, targetLufs }) => ({ id, title, frames, before, after, targetLufs })) };
 }

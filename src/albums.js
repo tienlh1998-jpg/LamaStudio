@@ -46,12 +46,15 @@ export async function renderAlbums({ app, sidebar, toast, isActive }) {
     panel.innerHTML = `<details class="source-process-form"><summary>Danh sách take nháp</summary>
       <ol>${(selected.draftTracks ?? []).map((track, index) => `<li>${escape(track.title)} · ${escape(track.takeName)}
         · ${fixed(track.lufs, ' LUFS')} · ${fixed(track.truePeakDb, ' dBTP')}
-        <button type="button" data-draft-remove="${index}">Bỏ khỏi nháp</button></li>`).join('')}</ol>
+        <button type="button" data-draft-remove="${index}">Bỏ khỏi nháp</button>
+        ${index < selected.draftTracks.length - 1 ? `<button type="button" data-draft-preview="${index}">Nghe chuyển take nháp</button>` : ''}</li>`).join('')}</ol>
       <label class="control-label">Nguồn<select data-draft-source><option value="">Chọn nguồn</option>
         ${sources.map(source => `<option value="${escape(source.id)}">${escape(source.title)}</option>`).join('')}</select></label>
       <label class="control-label">Take<select data-draft-take disabled></select></label>
       <button type="button" data-draft-add disabled>Thêm take nháp</button>
-      <p>Danh sách nháp dành cho QC. Hoàn thiện danh sách version khóa trước khi xuất.</p></details><form class="source-process-form" data-album-form>
+      <p>Danh sách nháp dành cho QC. Hoàn thiện danh sách version khóa trước khi xuất.</p></details>
+      <details><summary>Hồ sơ chất lượng album</summary><button type="button" data-quality-profile>Đọc báo cáo hiện có</button>
+        <div data-quality-result aria-live="polite"></div></details><form class="source-process-form" data-album-form>
       <div class="source-form-row"><label class="control-label">Tên album<input name="title" required maxlength="160" value="${escape(selected.title)}"></label>
       <label class="control-label">Nghệ sĩ<input name="artist" maxlength="160" value="${escape(selected.artist)}"></label></div>
       <div data-album-tracks>${selected.tracks.map((track, index) => `<fieldset class="source-note" data-track="${escape(track.id)}">
@@ -163,14 +166,35 @@ export async function renderAlbums({ app, sidebar, toast, isActive }) {
       catch (error) { toast(error.message); draft.disabled = false; }
       return;
     }
-    const preview = event.target.closest('[data-transition-before]');
+    if (event.target.closest('[data-quality-profile]')) {
+      const output = panel.querySelector('[data-quality-result]');
+      const revision = selected.revision;
+      try {
+        const profile = await api(endpoints('/quality-profile'));
+        if (!output.isConnected || revision !== profile.revision) return;
+        const rows = [...profile.locked, ...profile.draft];
+        output.innerHTML = rows.length ? `<table><thead><tr><th>Bài / nguồn</th><th>Phạm vi</th><th>LUFS</th><th>LRA</th><th>Crest</th><th>Phổ</th></tr></thead><tbody>
+          ${rows.map(row => `<tr><th scope="row">${escape(row.title)} · ${row.targetType === 'take' ? 'Take' : 'Version'} <small>${escape(row.targetId)}</small></th>
+            <td>${row.coverage ? 'Toàn bài' : 'Chưa có báo cáo toàn bài'}</td><td>${fixed(row.metrics.lufs?.value, '')}</td><td>${fixed(row.metrics.lra?.value, ' LU')}</td>
+            <td>${fixed(row.metrics.crestDb?.value, ' dB')}</td><td>${row.spectrum?.fractions?.map((ratio, index) =>
+              `${row.spectrum.edgesHz[index]}–${row.spectrum.edgesHz[index + 1]} Hz: ${fixed(ratio * 100, '%')}`).join(' · ') ?? '—'}</td></tr>`).join('')}</tbody></table>`
+          : '<p>Chưa có bài trong album.</p>';
+      } catch (error) { if (output.isConnected) output.textContent = error.message; }
+      return;
+    }
+    const preview = event.target.closest('[data-transition-before], [data-draft-preview]');
     if (preview) {
-      const index = selected.tracks.findIndex(track => track.id === preview.dataset.transitionBefore);
-      const before = selected.tracks[index], after = selected.tracks[index + 1];
+      const draftPreview = preview.hasAttribute('data-draft-preview');
+      const tracks = draftPreview ? selected.draftTracks.map(track => ({
+        gap: 0, crossfade: 0, fadeOut: 0, fadeIn: 0, ...track, id: track.takeId
+      })) : selected.tracks;
+      const index = draftPreview ? Number(preview.dataset.draftPreview)
+        : tracks.findIndex(track => track.id === preview.dataset.transitionBefore);
+      const before = tracks[index], after = tracks[index + 1];
       if (!before || !after) return;
       const albumId = selected.id, revision = selected.revision;
       const job = await performJob('album-transition', { endpoint: endpoints('/transition'), revision,
-        beforeId: before.id, afterId: after.id });
+        roster: draftPreview ? 'draft' : 'locked', beforeId: before.id, afterId: after.id });
       if (job?.state === 'done' && isActive()) openTransitionPreview({ ...job.result, albumId, before, after, escape });
       return;
     }
@@ -223,12 +247,12 @@ export async function renderAlbums({ app, sidebar, toast, isActive }) {
         }
         if (job?.state !== 'done' || !isActive()) return;
         const { report, audioUrl, reportUrl, videoUrl, videoPreviewUrl, extension } = job.result;
-        panel.querySelector('[data-album-result]').innerHTML = `<h2>${edition === 'radio' ? 'Radio Edition' : 'Clean Master'}</h2>
+        panel.querySelector('[data-album-result]').innerHTML = `<h2>${edition === 'radio' ? 'Radio Edition · Bản nghe thử' : 'Clean Master'}</h2>
           <p>${fixed(report.qc.lufs, ' LUFS')} · ${fixed(report.qc.truePeakDb, ' dBTP')} · ${time(report.qc.duration)}</p>
           ${report.radio && (!report.radio.qc.withinTarget || !report.radio.independentCheck.withinTarget)
             ? '<p role="status">QC Radio Edition chưa đạt mục tiêu ở ít nhất một phép đo. Xem báo cáo trước khi duyệt.</p>' : ''}
           <audio controls preload="metadata" src="${escape(audioUrl)}"></audio>
-          <p><a class="button quiet" download="album.${escape(extension)}" href="${escape(audioUrl)}">Tải audio</a>
+          <p><a class="button quiet" download="${report.radio ? 'radio-audition' : 'album'}.${escape(extension)}" href="${escape(audioUrl)}">${report.radio ? 'Tải bản nghe thử' : 'Tải audio'}</a>
           <a class="button quiet" download="album-qc.json" href="${escape(reportUrl)}">Tải chapters và QC</a>
           ${videoUrl ? `<a class="button quiet" download="album.mp4" href="${escape(videoUrl)}">Tải MP4 đầy đủ</a>` : ''}
           ${videoPreviewUrl ? `<a class="button quiet" download="album-preview.mp4" href="${escape(videoPreviewUrl)}">Tải preview MP4</a>` : ''}</p>

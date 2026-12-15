@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { once } from 'node:events';
@@ -107,6 +107,8 @@ test('stdio tools use the running audio service and enforce scope, approval and 
   const versionId = actual.result.version.id;
   const version = { sourceId: source.id, versionId };
   const committed = (await value('get_source', { sourceId: source.id })).source;
+  const exportPath = `${origin}/api/sources/${source.id}/versions/${versionId}/export`;
+  assert.equal((await fetch(exportPath + '/audio')).status, 409);
   assert.equal((await value('request_version_approval', version)).approved, false);
   const uncheckedAdopt = await fetch(`${origin}/api/sources/${source.id}/adopt`, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ versionId })
@@ -121,7 +123,16 @@ test('stdio tools use the running audio service and enforce scope, approval and 
     body: JSON.stringify({ expectedRevision: committed.revision })
   }).then(response => response.json());
   assert.equal((await value('get_approval_status', version)).approved, true);
-  assert.ok((await value('adopt_approved_version', { ...adopt, revision: approved.revision })).asset.id);
+  const exported = await fetch(exportPath + '/audio');
+  assert.equal(exported.status, 200);
+  assert.match(exported.headers.get('content-disposition'), /attachment/);
+  const exportChain = await fetch(exportPath + '/chain').then(response => response.json());
+  assert.equal(exportChain.versionId, versionId);
+  assert.equal(exportChain.takeId, allocation.takeId);
+  assert.equal(exportChain.sha256, createHash('sha256').update(Buffer.from(await exported.arrayBuffer())).digest('hex'));
+  const approvedAdopt = { ...adopt, revision: approved.revision, requestId: randomUUID() };
+  const adopted = await value('adopt_approved_version', approvedAdopt);
+  assert.ok(adopted.asset.id);
   const lockedResponse = await fetch(`${origin}/api/albums/${album.id}/lock`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ revision: album.revision, sourceId: source.id, sourceRevision: approved.revision, versionId })
@@ -142,6 +153,12 @@ test('stdio tools use the running audio service and enforce scope, approval and 
   });
   assert.equal(secondLock.status, 201);
   const pair = await secondLock.json();
+  const noteArgs = { revision: pair.revision, roster: 'locked', beforeId: pair.tracks[0].id,
+    afterId: pair.tracks[1].id, settings: [0.5, 0, 0, 0], mono: true, matched: false };
+  const note = extra => fetch(`${origin}/api/albums/${album.id}/listening-note`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...noteArgs, ...extra })
+  });
+  assert.equal((await note({ note: 'Independent QA' })).status, 200);
   const transition = await fetch(`${origin}/api/albums/${album.id}/transition`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ revision: pair.revision, beforeId: pair.tracks[0].id, afterId: pair.tracks[1].id })
@@ -158,6 +175,10 @@ test('stdio tools use the running audio service and enforce scope, approval and 
     assert.equal(response.headers.get('content-type'), 'audio/wav');
     assert.equal(Buffer.from(await response.arrayBuffer()).toString('ascii', 0, 4), 'RIFF');
   }
+  const interruptedArgs = { albumId: album.id, revision: pair.revision, format: 'wav24', edition: 'clean',
+    video: true, requestId: randomUUID() };
+  const interrupted = (await value('render_album', interruptedArgs)).job;
+  assert.equal(interrupted.state, 'running');
   const audit = (await readFile(path.join(root, 'audit', 'operations.jsonl'), 'utf8')).trim().split(/\r?\n/).map(JSON.parse);
   assert.ok(audit.some(event => event.tool === 'render_version' && event.actor === 'local-mcp'));
   assert.ok(audit.some(event => event.operation === 'render-version' && event.sourceSha256 && event.outputSha256));
@@ -180,6 +201,23 @@ test('stdio tools use the running audio service and enforce scope, approval and 
     const persisted = (await readFile(path.join(root, 'audit', 'operations.jsonl'), 'utf8')).trim().split(/\r?\n/).map(JSON.parse);
     assert.deepEqual(persisted.slice(0, audit.length), audit);
     assert.equal(persisted.at(-1).tool, 'get_approval_status');
+    const replay = await newClient.callTool({ name: 'adopt_approved_version', arguments: approvedAdopt });
+    assert.equal(replay.structuredContent.asset.id, adopted.asset.id);
+    const changed = await newClient.callTool({ name: 'adopt_approved_version',
+      arguments: { ...approvedAdopt, revision: approved.revision + 1 } });
+    assert.equal(changed.structuredContent.code, 'CONFLICT');
+    const recovered = await newClient.callTool({ name: 'get_job_result', arguments: { jobId: interrupted.id } });
+    assert.equal(recovered.structuredContent.job.state, 'interrupted');
+    assert.equal(recovered.structuredContent.job.reconciliationRequired, true);
+    const replayJob = await newClient.callTool({ name: 'render_album', arguments: interruptedArgs });
+    assert.equal(replayJob.structuredContent.job.id, interrupted.id);
+    assert.equal(replayJob.structuredContent.job.state, 'interrupted');
+    assert.equal((await fetch(origin + `/api/jobs/${interrupted.id}/album/audio`)).status, 404);
+    const retrieved = await newClient.callTool({ name: 'get_job_result', arguments: { jobId: albumJob.id } });
+    assert.equal(retrieved.structuredContent.job.state, 'done');
+    assert.equal((await note().then(response => response.json())).note, 'Independent QA');
+    assert.equal((await note({ mono: false }).then(response => response.json())).note, '');
+    assert.equal((await note({ revision: pair.revision - 1 })).status, 409);
   } finally {
     await newClient.close().catch(() => {});
     restarted.kill();

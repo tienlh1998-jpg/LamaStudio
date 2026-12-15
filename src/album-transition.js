@@ -1,8 +1,9 @@
-export function openTransitionPreview({ clips, albumId, revision, before, after, escape }) {
+export function openTransitionPreview({ clips, albumId, revision, roster, before, after, escape }) {
   const dialog = document.createElement('dialog');
   dialog.className = 'modal';
   dialog.innerHTML = `<header><h2>Nghe chuyển bài</h2></header>
     <p>${escape(clips[0].title)} → ${escape(clips[1].title)}</p>
+    <p>${roster === 'draft' ? 'Nghe take nháp.' : 'Nghe bản đã khóa.'} Mô phỏng khoảng nghỉ và fade. Gain mục tiêu và bộ giới hạn khi xuất album chưa được mô phỏng.</p>
     <label class="control-label">Khoảng nghỉ thêm (s)<input data-gap type="number" min="0" max="30" step="0.01" value="${before.gap}"></label>
     <label class="control-label">Crossfade thử (s)<input data-overlap type="number" min="0" max="24" step="0.01" value="${before.crossfade}"></label>
     <label class="control-label">Fade ra (s)<input data-out type="number" min="0" max="24" step="0.01" value="${before.fadeOut}"></label>
@@ -10,6 +11,7 @@ export function openTransitionPreview({ clips, albumId, revision, before, after,
     <label><input type="checkbox" data-match> Cân loudness khi nghe</label>
     <label><input type="checkbox" data-mono> Mono</label>
     <label class="control-label">Ghi chú cho thiết lập hiện tại<textarea data-note rows="3"></textarea></label>
+    <button type="button" data-save-note>Lưu ghi chú</button>
     <p data-status role="status"></p>
     <footer><button type="button" data-play>Phát</button><button type="button" data-stop>Dừng</button><button type="button" data-close>Đóng</button></footer>`;
   document.body.append(dialog);
@@ -25,15 +27,44 @@ export function openTransitionPreview({ clips, albumId, revision, before, after,
   mono.connect(playback.destination);
   mono.gain.value = 0;
   const settings = () => ['gap', 'overlap', 'out', 'in'].map(name => field(name).valueAsNumber);
-  const noteKey = () => JSON.stringify(['lama-transition', albumId, revision, ...clips.map(clip => clip.trackId), ...settings()]);
-  function restoreNote() {
-    try { field('note').value = localStorage.getItem(noteKey()) ?? ''; }
-    catch { field('note').value = ''; }
+  const noteContext = () => ({ revision, roster, beforeId: clips[0].trackId, afterId: clips[1].trackId,
+    settings: settings(), mono: field('mono').checked, matched: field('match').checked });
+  async function noteRequest(context) {
+    const response = await fetch(`/api/albums/${albumId}/listening-note`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(context)
+    });
+    if (!response.ok) throw new Error('Không đọc hoặc lưu được ghi chú cho thiết lập này.');
+    return response.json();
+  }
+  let noteLoad = 0;
+  let lastNoteContext;
+  async function restoreNote() {
+    const context = noteContext();
+    const key = JSON.stringify(context);
+    if (key === lastNoteContext) return;
+    lastNoteContext = key;
+    const load = ++noteLoad;
+    field('note').value = '';
+    field('note').disabled = field('save-note').disabled = true;
+    try {
+      const { note } = await noteRequest(context);
+      if (load !== noteLoad) return;
+      field('note').value = note;
+      field('note').disabled = field('save-note').disabled = false;
+    } catch (error) {
+      if (load === noteLoad) {
+        lastNoteContext = undefined;
+        field('status').textContent = error.message;
+      }
+    }
   }
   restoreNote();
-  field('note').oninput = () => {
-    try { localStorage.setItem(noteKey(), field('note').value); }
-    catch { field('status').textContent = 'Không lưu được ghi chú trong trình duyệt.'; }
+  field('save-note').onclick = async () => {
+    try {
+      await noteRequest({ ...noteContext(), note: field('note').value });
+      field('status').textContent = 'Đã lưu ghi chú album.';
+    }
+    catch (error) { field('status').textContent = error.message; }
   };
   let playing = [];
   let gains = [];
@@ -55,8 +86,9 @@ export function openTransitionPreview({ clips, albumId, revision, before, after,
     if (!field('match').checked || !clips.every(clip => Number.isFinite(clip.lufs))) return 1;
     return 10 ** ((Math.min(...clips.map(clip => clip.lufs)) - clips[index].lufs) / 20);
   }
-  field('mono').onchange = route;
+  field('mono').onchange = () => { route(); restoreNote(); };
   field('match').onchange = () => {
+    restoreNote();
     for (const [index, gain] of gains.entries()) gain.gain.setTargetAtTime(gainFor(index), playback.currentTime, .008);
   };
   function envelope(node, start, duration, fadeIn, fadeOut) {

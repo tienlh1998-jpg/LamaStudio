@@ -1,9 +1,9 @@
 import { buildPlan } from './advisor.mjs';
 export { buildPlan } from './advisor.mjs';
 import { precisionSafety } from './precision-safety.mjs';
-import { lstat, realpath } from 'node:fs/promises';
+import { lstat, realpath, mkdir, readFile, writeFile, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
-import { timingSafeEqual } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { assetId, tools } from './mcp-contract.mjs';
 import { effectSchemas, normalizeSteps } from './effect-registry.mjs';
@@ -40,8 +40,46 @@ export function createMcpService({ dataRoot, sourceStore, projectStore, referenc
   const projects = scope('LUMA_MCP_PROJECT_IDS');
   const albums = scope('LUMA_MCP_ALBUM_IDS');
   const references = scope('LUMA_MCP_REFERENCE_IDS');
-  const seenJobs = new Set();
   const requests = new Map();
+  const requestDirectory = path.join(dataRoot, 'audit', 'requests');
+  const scopeKey = [sources, projects, albums, references].map(set => [...set].sort());
+
+  async function dispatchOnce(name, args, fingerprint) {
+    const id = createHash('sha256').update(args.requestId).digest('hex');
+    const file = path.join(requestDirectory, `${id}.json`);
+    const temporary = path.join(requestDirectory, `${id}.${randomUUID()}.part`);
+    try {
+      await guardWorkspacePath(dataRoot, file);
+      await mkdir(requestDirectory, { recursive: true });
+      try {
+        await writeFile(file, JSON.stringify({ fingerprint, state: 'started' }), { flag: 'wx', flush: true });
+      } catch (error) {
+        if (error.code !== 'EEXIST') throw error;
+        const existing = JSON.parse(await readFile(file, 'utf8'));
+        if (existing.fingerprint !== fingerprint) throw failure(409, 'Request ID already exists with different arguments or scope.');
+        if (existing.state !== 'returned') throw failure(409, 'Request outcome is unresolved. Reconcile the workspace before creating a new request.');
+        if (existing.output.job?.id) {
+          const job = await findJob(existing.output.job.id);
+          if (!job) throw failure(409, 'The recorded job is unavailable. Reconcile the workspace before retrying.');
+          const { result, ...status } = describeJob(job);
+          return { job: status };
+        }
+        return existing.output;
+      }
+    } catch (error) {
+      if (error.status) throw error;
+      throw failure(503, 'The request journal is unavailable. Processing was not started by this call.');
+    }
+    const output = await invoke(name, args);
+    try {
+      await writeFile(temporary, JSON.stringify({ fingerprint, state: 'returned', output }), { flag: 'wx', flush: true });
+      await rename(temporary, file);
+    } catch {
+      await rm(temporary, { force: true }).catch(() => {});
+      throw failure(503, 'Processing was called but the result could not be recorded. Reconcile the workspace before retrying.');
+    }
+    return output;
+  }
 
   async function readSource(id) {
     if (!sources.has(id)) throw failure(403, 'Source outside the configured scope.');
@@ -98,9 +136,19 @@ export function createMcpService({ dataRoot, sourceStore, projectStore, referenc
   const checkRevision = (record, revision) => {
     if (record.revision !== revision) throw failure(409, 'Source revision conflict.');
   };
-  const register = value => {
-    if (seenJobs.size >= 200) seenJobs.delete(seenJobs.values().next().value);
-    seenJobs.add(value.id);
+  const owners = path.join(dataRoot, 'audit', 'job-scope');
+  const ownerFile = id => path.join(owners, `${id}.json`);
+  const register = async (value, args) => {
+    const filename = ownerFile(value.id);
+    await guardWorkspacePath(dataRoot, filename);
+    try {
+      await mkdir(owners, { recursive: true });
+      await writeFile(filename, JSON.stringify({ scopeKey, sourceId: args.sourceId ?? null,
+        albumId: args.albumId ?? null, revision: args.revision ?? null, requestId: args.requestId ?? null }),
+      { flag: 'wx', flush: true });
+    } catch {
+      throw failure(503, 'The job started but its MCP scope could not be recorded. Reconcile via the local application.');
+    }
     return { job: value };
   };
   async function invoke(name, args) {
@@ -125,7 +173,7 @@ export function createMcpService({ dataRoot, sourceStore, projectStore, referenc
       if (name === 'get_album') return { album };
       for (const track of album.tracks) await guardWorkspacePath(dataRoot, albumStore.audio(album.id, track.id));
       await guardWorkspacePath(dataRoot, path.join(dataRoot, 'jobs'));
-      return register(await startAlbum(album.id, args));
+      return register(await startAlbum(album.id, args), args);
     }
     if (name === 'list_projects') {
       const entries = await Promise.all([...projects].map(id => readProject(id).catch(error => {
@@ -140,7 +188,13 @@ export function createMcpService({ dataRoot, sourceStore, projectStore, referenc
       throw error;
     })))).filter(Boolean).map(sourceSummary) };
     if (args.jobId) {
-      const job = seenJobs.has(args.jobId) && findJob(args.jobId);
+      const filename = ownerFile(args.jobId);
+      await guardWorkspacePath(dataRoot, filename);
+      const ownership = await readFile(filename, 'utf8').then(JSON.parse).catch(error => {
+        if (error.code === 'ENOENT') return null;
+        throw failure(503, 'The job scope record is unavailable.');
+      });
+      const job = ownership && JSON.stringify(ownership.scopeKey) === JSON.stringify(scopeKey) && await findJob(args.jobId);
       if (!job) throw failure(404, 'MCP job not found.');
       if (name === 'cancel_job' && job.state === 'running') job.controller.abort();
       const { result, error, message, ...status } = describeJob(job);
@@ -167,7 +221,7 @@ export function createMcpService({ dataRoot, sourceStore, projectStore, referenc
       await assetPath(record, 'version', args.versionId);
       await assetPath(record, 'take', version.takeId);
       await guardWorkspacePath(dataRoot, path.join(dataRoot, 'jobs'));
-      return register(await startDifference(record.id, args));
+      return register(await startDifference(record.id, args), args);
     }
     if (name === 'compare_versions') {
       const first = resolveAsset(record, 'version', args.versionId);
@@ -178,14 +232,12 @@ export function createMcpService({ dataRoot, sourceStore, projectStore, referenc
     if (['request_version_approval', 'get_approval_status', 'adopt_approved_version'].includes(name)) {
       resolveAsset(record, 'version', args.versionId);
       const approved = record.approvedVersionId === args.versionId;
-      const key = `${record.id}/${args.versionId}`;
       if (name !== 'adopt_approved_version') {
-        if (name === 'request_version_approval' && !approved && !approvalRequests.has(key)) {
-          if (approvalRequests.size >= 200) throw failure(429, 'Approval request capacity reached.');
-          approvalRequests.set(key, new Date().toISOString());
+        if (name === 'request_version_approval' && !approved) {
+          await approvalRequests.set(record.id, args.versionId);
         }
         return { approved, state: approved ? 'approved' : 'requires_manual_approval',
-          requestedAt: approvalRequests.get(key) ?? null,
+          requestedAt: approved ? null : await approvalRequests.get(record.id, args.versionId),
           sourceId: record.id, versionId: args.versionId, workspace: 'Nguồn nhạc → Xử lý & Version' };
       }
       if (!approved) throw failure(409, 'The user has not approved this version.');
@@ -208,11 +260,11 @@ export function createMcpService({ dataRoot, sourceStore, projectStore, referenc
       }
       for (const filename of [path.join(sourceStore.folder(record.id), 'tmp'), path.join(sourceStore.folder(record.id), 'versions'),
         path.join(dataRoot, 'jobs')]) await guardWorkspacePath(dataRoot, filename);
-      return register(await startVersion(record.id, { ...args, steps, preview: args.region }));
+      return register(await startVersion(record.id, { ...args, steps, preview: args.region }), args);
     }
     await assetPath(record, args.targetType, args.targetId);
     for (const folder of ['reports', 'tmp']) await guardWorkspacePath(dataRoot, path.join(sourceStore.folder(record.id), folder));
-    return register(await startAnalysis(record.id, args));
+    return register(await startAnalysis(record.id, args), args);
   }
 
   return async function handle(header, body) {
@@ -232,19 +284,19 @@ export function createMcpService({ dataRoot, sourceStore, projectStore, referenc
       let output;
       if (args.requestId) {
         const { requestId, ...parameters } = args;
-        const fingerprint = JSON.stringify([name, parameters]);
+        const fingerprint = createHash('sha256').update(JSON.stringify([name, parameters, scopeKey])).digest('hex');
         let entry = requests.get(requestId);
         if (!entry) {
-          if (requests.size >= 200) throw failure(429, 'Idempotency capacity reached. Restart the app to accept new request IDs.');
-          entry = { fingerprint, pending: invoke(name, args) };
+          if (requests.size >= 200) throw failure(429, 'Too many concurrent request IDs.');
+          entry = { fingerprint, pending: dispatchOnce(name, args, fingerprint) };
           requests.set(requestId, entry);
         } else if (entry.fingerprint !== fingerprint) throw failure(409, 'Request ID already exists with different arguments.');
         try { output = await entry.pending; }
-        catch (error) { if (requests.get(requestId) === entry) requests.delete(requestId); throw error; }
+        finally { if (requests.get(requestId) === entry) requests.delete(requestId); }
       } else output = await invoke(name, args);
       await log({ actor: 'local-mcp', tool: name, status: 200, sourceId: args.sourceId, jobId: output.job?.id,
         input: args, decision: output.plan?.decision, evidence: output.plan?.evidence,
-        result: { job: output.job?.state, versionId: output.job?.result?.version?.id ?? output.versionId,
+        result: { job: output.job?.state, versionId: output.job?.result?.version?.id ?? output.versionId, assetId: output.asset?.id,
           reportId: output.job?.result?.reportId, approved: output.approved } }).catch(error => console.error('Audit write failed:', error.code));
       return { status: 200, output };
     } catch (error) {

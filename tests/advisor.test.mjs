@@ -10,7 +10,7 @@ import path from 'node:path';
 import { SourceStore } from '../backend/source-store.mjs';
 import { runFFmpeg } from '../backend/render.mjs';
 
-test('TEST-LAMA-003: ten decoded fixtures traverse backend analysis and advisor routes', { timeout: 90000 }, async t => {
+test('TEST-LAMA-003: decoded fixtures traverse backend analysis and advisor routes', { timeout: 120000 }, async t => {
   const workspace = await mkdtemp(path.join(tmpdir(), 'lama-advisor-qa-'));
   t.after(() => rm(workspace, { recursive: true, force: true }));
   const socket = createServer();
@@ -46,7 +46,9 @@ test('TEST-LAMA-003: ten decoded fixtures traverse backend analysis and advisor 
       ['hard-clip', 'aevalsrc=1.5*sin(2*PI*330*t):s=16000:d=8', false, 'MANUAL_INTERVENTION_REQUIRED'],
       ['stereo-imbalance', 'aevalsrc=0.16*sin(2*PI*440*t)|0.04*sin(2*PI*440*t):s=16000:d=8', false, 'LISTENING_REVIEW_REQUIRED'],
       ['quiet-program', 'aevalsrc=0.01*sin(2*PI*440*t):s=16000:d=8', false, 'LISTENING_REVIEW_REQUIRED'],
-      ['headroom', 'aevalsrc=0.98*sin(2*PI*440*t):s=16000:d=8', false, 'LISTENING_REVIEW_REQUIRED']
+      ['headroom', 'aevalsrc=0.98*sin(2*PI*440*t):s=16000:d=8', false, 'LISTENING_REVIEW_REQUIRED'],
+      ['bright-mix', 'aevalsrc=0.12*sin(2*PI*7100*t)+0.06*sin(2*PI*400*t):s=48000:d=8', false, 'LISTENING_REVIEW_REQUIRED'],
+      ['dc-and-balance', 'aevalsrc=0.025+0.17*sin(2*PI*530*t)|0.025+0.04*sin(2*PI*477*t):s=48000:d=10', false, 'PROCESSING_RECOMMENDED']
     ];
     for (const [name, fixture, tonal, expected] of fixtures) {
       const source = await store.create({ title: name });
@@ -76,6 +78,15 @@ test('TEST-LAMA-003: ten decoded fixtures traverse backend analysis and advisor 
       assert.deepEqual(plan.defaultEffectChain, []);
       assert.deepEqual(plan.steps, []);
       if (expected === 'TRIAL_RECOMMENDED') assert.ok(plan.optionalTrialChain.length);
+      if (name === 'bright-mix') {
+        assert.ok(plan.evidence.some(item => item.metric === 'upperBandShare'));
+        assert.deepEqual(plan.optionalTrialChain, []);
+      }
+      if (name === 'dc-and-balance') {
+        assert.ok(plan.evidence.some(item => item.metric === 'dcOffset'));
+        assert.ok(plan.evidence.some(item => item.metric === 'stereoBalanceDb'));
+        assert.ok(plan.listeningCheckpoints.some(item => item.end > item.start && item.guidance));
+      }
       assert.deepEqual(await readFile(take.path), sourceBytes);
       assert.equal((await store.read(source.id)).versions.length, 0);
       t.diagnostic(`${name}: ${plan.decision}; job ${job.id}, report ${job.result.reportId}`);
