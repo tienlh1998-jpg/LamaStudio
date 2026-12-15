@@ -1,0 +1,175 @@
+{
+  "version": "ffmpeg version 9.0.2-full_build-www.gyan.dev Copyright (c) 2000-2026 the FFmpeg developers",
+  "evidence": [
+    {
+      "seconds": 10,
+      "frames": 480000,
+      "file": "radio-10.flac",
+      "sha256": "6e1eaf2dc65d2396561d74099b524211084dc417172bec44bc4faf4e241df018",
+      "pcmSha256": "80573fb33cabb5f9b982703a002ece95b718ffa239d7224e75efab95fb4775f1",
+      "channels": 2,
+      "sampleRate": 48000,
+      "policy": "Native stereo, both channels included, no mono correction or trim, identical decoded full-file PCM",
+      "radio": {
+        "targetLufs": -16,
+        "truePeak": -1.5,
+        "steps": [
+          {
+            "type": "highpass",
+            "schemaVersion": 1,
+            "enabled": true,
+            "frequency": 30,
+            "q": 1
+          }
+        ],
+        "filterDiagnostic": {
+          "sampleRate": 48000,
+          "effectiveTargetLufs": -16,
+          "deviation": {
+            "lufs": -0.019999999999999574,
+            "truePeak": -10.88
+          },
+          "withinTarget": true,
+          "filename": "radio-initial.flac",
+          "targetLufs": -16,
+          "truePeak": -1.5,
+          "normalization": "linear",
+          "before": {
+            "lufs": -24.12,
+            "truePeak": -20.5,
+            "lra": 5
+          },
+          "after": {
+            "lufs": -16.02,
+            "truePeak": -12.38,
+            "lra": 5
+          }
+        },
+        "baseline": {
+          "lufs": -15.4,
+          "truePeakDb": -12.4,
+          "crestDb": 5.374605000000001,
+          "duration": 10,
+          "frames": 480000
+        },
+        "correction": {
+          "status": "applied",
+          "gainDb": -0.6,
+          "candidate": {
+            "lufs": -16,
+            "truePeakDb": -13,
+            "crestDb": 5.3746079999999985,
+            "duration": 10,
+            "frames": 480000
+          },
+          "reason": null
+        },
+        "independentCheck": {
+          "lufs": -16,
+          "truePeakDb": -13,
+          "crestDb": 5.3746079999999985,
+          "duration": 10,
+          "frames": 480000,
+          "sampleRate": 48000,
+          "channels": 2,
+          "method": "FFmpeg ebur128, encoded output native decode",
+          "withinTarget": true
+        },
+        "approvalState": "audition",
+        "validation": "TECHNICAL_PASS"
+      },
+      "sourceHashes": [
+        "09c085bc976ca9b4aa545da5371af2958569cb48f60ea1efa3e7aaf0e0f31b74",
+        "ff6f4df5d2aaec46a30e7685a1b6cd24b4b118e5f1c40cd103b020b6e244f34f"
+      ],
+      "logs": {
+        "loudnorm": "loudnorm-10.txt",
+        "ebur128": "ebur128-10.txt",
+        "ebur128Blocks": "ebur128Blocks-10.txt",
+        "ebur128Upsampled": "ebur128Upsampled-10.txt",
+        "loudnormUnity": "loudnormUnity-10.txt"
+      }
+    },
+    {
+      "seconds": 125,
+      "frames": 6000000,
+      "file": "radio-125.flac",
+      "sha256": "57336d02fc7e2a67911ce1aa54826c8a03f48ee24ec7b90abc562ab84d64a846",
+      "pcmSha256": "632a68d705ed0b1e8884f22d888cc3a96e76544f0420d6ad4acf5a0de39da4df",
+      "channels": 2,
+      "sampleRate": 48000,
+      "policy": "Native stereo, both channels included, no mono correction or trim, identical decoded full-file PCM",
+      "radio": {
+        "targetLufs": -16,
+        "truePeak": -1.5,
+        "steps": [
+          {
+            "type": "highpass",
+            "schemaVersion": 1,
+            "enabled": true,
+            "frequency": 30,
+            "q": 1
+          }
+        ],
+        "filterDiagnostic": {
+          "sampleRate": 48000,
+          "effectiveTargetLufs": -16,
+          "deviation": {
+            "lufs": -0.019999999999999574,
+            "truePeak": -11.38
+          },
+          "withinTarget": true,
+          "filename": "radio-initial.flac",
+          "targetLufs": -16,
+          "truePeak": -1.5,
+          "normalization": "linear",
+          "before": {
+            "lufs": -23.62,
+            "truePeak": -20.5,
+            "lra": 5
+          },
+          "after": {
+            "lufs": -16.02,
+            "truePeak": -12.88,
+            "lra": 5
+          }
+        },
+        "baseline": {
+          "lufs": -15.9,
+          "truePeakDb": -12.9,
+          "crestDb": 5.374591999999998,
+          "duration": 125,
+          "frames": 6000000
+        },
+        "correction": {
+          "status": "unnecessary",
+          "reason": null
+        },
+        "independentCheck": {
+          "lufs": -15.9,
+          "truePeakDb": -12.9,
+          "crestDb": 5.374591999999998,
+          "duration": 125,
+          "frames": 6000000,
+          "sampleRate": 48000,
+          "channels": 2,
+          "method": "FFmpeg ebur128, encoded output native decode",
+          "withinTarget": true
+        },
+        "approvalState": "audition",
+        "validation": "TECHNICAL_PASS"
+      },
+      "sourceHashes": [
+        "e60db200f9acb2efa7e5032808ef9669dd73493b874de222a0a2c7c86fde8ded",
+        "cb4dc44aee08c59cdcced7d56315e19d42f6cc5acae0925afaff6c39c369eaee"
+      ],
+      "logs": {
+        "loudnorm": "loudnorm-125.txt",
+        "ebur128": "ebur128-125.txt",
+        "ebur128Blocks": "ebur128Blocks-125.txt",
+        "ebur128Upsampled": "ebur128Upsampled-125.txt",
+        "loudnormUnity": "loudnormUnity-125.txt"
+      }
+    }
+  ]
+}

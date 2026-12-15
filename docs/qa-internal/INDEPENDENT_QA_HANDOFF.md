@@ -2,58 +2,52 @@
 
 **INTERNAL RELEASE CANDIDATE BLOCKED**
 
-Product version 0.4.0-dev. Branch upgrade/v0.4-audio-engineering. Implementation checkpoint 0e7ec49fdf3a568e9d27cb4a30dd9a867cc9458e. The following documentation commit adds this handoff and evidence. Independent QA baseline was implementation 38a7c46375b7b662021a865caba2a29050d31669 and handoff f873d83122f5852a83e790a2dd51ded199d32c27. Node and FFmpeg provide the local audio API. The browser and scoped MCP stdio bridge use that API. No push, merge or publish.
+Version 0.4.0-dev on upgrade/v0.4-audio-engineering. Implementation checkpoint 404e05f7a08470f4e65c5feb0946e40b4441cca2. Baseline retest was 87904a4. This update covers F03, F01 and F05. Prior draft-pair and Advisor evidence remains under evidence/followup. All new processing used synthetic fixtures and an isolated data root.
 
-## Reproduce
+## F03 — Corrected encoded Radio output and explicit approval
 
-Windows, Node 24.21.0, FFmpeg/FFprobe 9.0.2, Microsoft Edge. Use an isolated checkout and separate data. The restricted install skips package scripts and uses FFmpeg from PATH.
+| Fixture | Initial native ebur128 | Gain correction | Encoded final native ebur128 | Result |
+| --- | --- | --- | --- | --- |
+| 10 s stereo FLAC | −15.4 LUFS / −12.4 dBTP | −0.6 dB, once | −16.0 LUFS / −13.0 dBTP | Technical pass, 480,000 frames at 48 kHz |
+| 125 s stereo FLAC | −15.9 LUFS / −12.9 dBTP | None | −15.9 LUFS / −12.9 dBTP | Technical pass, 6,000,000 frames at 48 kHz |
+| Peak-limited control, 44.1 kHz mono input | −16.0 LUFS / −1.6 dBTP | None | −16.0 LUFS / −1.6 dBTP | Technical pass, 480,000 frames in the existing 48 kHz stereo album format |
+| Silence, 44.1 kHz mono input | No usable gated result | None | No usable gated result | Technical block, audition only, 480,000 frames |
+
+The reference is native ebur128 on decoded delivery bytes. The threshold remains −16 ±0.5 LU and ≤−1.5 dBTP for these cases. There is at most one constant-gain correction, bounded to ±2 dB, with 0.1 dB predicted true-peak headroom. The candidate is independently encoded and checked for actual loudness, true peak, frame count, rate and channels. The correction cannot invoke another limiter. A rejected candidate leaves the initial encoded audition available with a reason. The pre-existing master stage still supplies its normalization and filter diagnostics. The peak fixture exercised its existing dynamic mode, with no additional calibration. The 10 s and 125 s renders were linear. Their source hashes matched before and after.
+
+The short corrected artifact measured −16.07 LUFS / −12.99 dBTP in the explicit loudnorm unity control. The pre-correction artifact remains at evidence/followup/radio-10.flac, SHA-256 538a99c5a07bed1fc317e700d82edab76a9797a303954020ac63e69f84685760. The newly corrected byte stream has SHA-256 6e1eaf2dc65d2396561d74099b524211084dc417172bec44bc4faf4e241df018. The manifest contains the PCM hashes and the long case hash. [Corrected short FLAC](evidence/close-87904a4/radio-10.flac) · [Meter manifest and source hashes](evidence/close-87904a4/radio-meters.json)
+
+Radio is served as audition until an explicit approval. The local approval route checks technical QC, album revision and the encoded SHA-256. The final download is bound to that hash. Edge verified that final is blocked before clicking the approval control and works after. The stdio/HTTP test also verifies restart persistence and QC approval metadata. No QA approval was applied to production. [Edge log](evidence/close-87904a4/close-edge-final.log)
+
+## F01 — Reconciliation and fault injection
+
+Terminal job records must commit before output is served. A live terminal-write failure exposes reconciliation_required without result URLs. After a restart, a prior running record is interrupted. An MCP scope write failure prevents delivery and leaves the original request reserved. Replays of recorded results keep their earlier job/asset ID. For a reserved request with unknown outcome, retrying the same ID conflicts instead of repeating work. For requests with IDs, audit intent and outcome bracket dispatch/result recording. Local lock/adopt report reconciliation if commit succeeded and the outcome audit failed.
+
+The integration test replaced the job terminal record with a directory, and separately replaced the MCP scope directory with a file. Both jobs were withheld from the download route. The scope fault left the request ID non-replayable. A separate audit fault blocked Radio approval and the final download. The discard-work endpoint accepts explicit confirmation only for an inactive, interrupted or reconciliation-required album job. It targets its work subdirectory. The test removed a synthetic partial file while preserving the completed but withheld output checksum. The test also verifies regular interrupted and completed job retrieval across restart. [Targeted log](evidence/close-87904a4/close-targeted-final.log)
+
+One writer per data root is the supported assumption for these checks. Cross-record atomicity and unattended recovery are outside this pass. If an adopt or lock commits but the outcome cannot be recorded, reconcile the source/album revision and file inventory before retrying. No automatic re-adopt, re-lock or interrupted render. A simultaneous loss of scope and lifecycle storage still requires local inspection.
+
+## F05 — Default installation
+
+ONNX and adm-zip are absent from the root lockfile. ONNX is isolated in optional-onnx and can load only when LUMA_ENABLE_ONNX=1. The standalone optional package keeps its pinned dependencies and is **NOT VERIFIED**. No weights or optional binaries were installed for this retest. Default media workflows used FFmpeg 9.0.2 on PATH.
+
+A fresh npm ci in an isolated copy installed 113 packages. npm audit --omit=dev reported zero vulnerabilities for the default lockfile. Local npm blocked the ffmpeg-static install script under its existing script policy. The FFmpeg through PATH workflow passed the clean smoke. Verified host was Windows with Node 24.21.0 and Edge. [Install log](evidence/close-87904a4/close-install.log) · [Default audit JSON](evidence/close-87904a4/default-audit.json) · [Clean smoke](evidence/close-87904a4/close-clean-smoke.log)
+
+## Reproduction and residual gates
 
 ```powershell
-npm ci --ignore-scripts
+npm ci
+$env:FFMPEG_BIN = (Get-Command ffmpeg).Source
+npm audit --omit=dev
 npm run check
 npm test
+node --test tests/mcp.test.mjs tests/rc-workflows.test.mjs
 node tools/acceptance-rc-transition.mjs
-node tools/acceptance-radio-meters.mjs exports/rc-qa/independent-radio
-node tools/acceptance-album-ui.mjs exports/rc-qa/independent-album
-$env:LUMA_DATA_DIR = Join-Path $PWD 'exports/qa-scratch/data'
-$env:LUMA_CONFIG_DIR = Join-Path $PWD 'exports/qa-scratch/config'
-npm start
+node tools/acceptance-radio-meters.mjs exports/rc-qa/independent-radio-retest
 ```
 
-Open http://127.0.0.1:4173. Run node --test tests/mcp.test.mjs for the real stdio test. For an interactive client, follow [MCP setup](../integrations/MCP_SETUP.md). All test fixtures are generated, apart from the retained Radio FLAC generated by the same harness.
+The full regression recorded 53/53, targeted final 6/6, Edge passed the manual Radio path and draft-pair regression. [Full regression](evidence/close-87904a4/close-regression-final.log) · [MCP setup](../integrations/MCP_SETUP.md)
 
-## Findings and retest
+The internal verdict remains blocked for broader recovery/sign-off and previously open scope. In particular, optional ONNX legacy behavior with actual models needs a separately qualified dependency and execution path if retained as a release gate. Multi-process/cross-record recovery is unverified. Existing draft-history, Advisor burst-localization and broader accessibility/capacity limitations still apply. Radio approval in this checkpoint covers the album audio output only.
 
-| ID | Expected and observed | Remaining gate |
-| --- | --- | --- |
-| F01 | Jobs have a durable record before processing and after terminal state. The stdio test terminated the service after starting an album export. On restart this job reported interrupted without a playable artifact. Earlier completed jobs remained retrievable. The same request ID replayed its original job or adopted asset and a changed payload conflicted. Pending approval requests are stored separately from manual approval. | Crash during MCP scope/result recording still requires manual reconciliation. Interrupted jobs never auto-replay and partial output cleanup is incomplete. Local mutations and audit remain separate writes. Audit/cleanup failure injection, retention and multiple service processes sharing a data root have not been qualified. |
-| F02 | Edge opened the actual draft pair via Album Studio. Each clip decoded to 240,000 frames at 48 kHz. The 0.5 s gap placed the second clip 264,000 frames after the first. Matched mode applied the measured track loudness difference as gain to the louder clip with unity on the quieter clip. Locked preview, mono toggle and the draft export guard were also exercised. Notes survived a fresh browser context. The stdio harness verified retrieval after backend restart, mode isolation and stale-revision rejection. Profile rows identify exact take/version and show unknown coverage when no full analysis exists. | Historical note lookup in the UI, broader validation with measured full-album profiles and export gain/limiter simulation remain open. Matched gain uses measured whole-track loudness and does not equalize the excerpts independently. |
-| F03 | The short Radio case triggers a technical block at the original target and retains an explicitly labelled audition download. The longer control passes both meters and still remains an audition asset. The MCP/HTTP fixture verifies that an unapproved version cannot use processed export, then downloads the approved WAV and compares its checksum to the exported chain record. | The short fixture still misses the target for the native reference meter and linear unity control. Broader Radio rate/layout, peak-limited, short/silent cases and final album approval remain open. |
-| F04 | Twelve decoded fixtures via backend. The 7.1 kHz plus 400 Hz case now returns listening review with measured 5–10 kHz evidence and no trial. DC plus stereo imbalance exposes a representative listening checkpoint. The flat default chain is empty. | Localized upper-band burst detection and an end-to-end replay of the new Advisor trials through validation, preview, delta and manual approval remain open. Full-mix spectral balance cannot identify vocal harshness. |
-| F05 | Scoped stdio, missing token, revision/approval enforcement and workspace path guards passed. Health and MCP derive the development version from package metadata. | ONNX dependency audit remains open. Restricted install avoided package lifecycle scripts. Actual model execution and complete installer path remain unverified. |
-| F06 | Syntax check and 52/52 automated tests passed. Fresh restricted install and 2/2 MCP smoke tests passed. Edge produced the long cue exports, karaoke, and a short. | Broader clean-machine/Node matrix, keyboard and focus testing, capacity and recovery remain open. |
-
-## F03 Radio meter evidence
-
-Both meters read the same float32 PCM decoded from the completed FLAC. Full native stereo, 48 kHz, no trimming or mono correction. There are 480,000 frames at 10 s and 6,000,000 at 125 s. The program makes a 5 dB level change halfway through. Values below are integrated LUFS / dBTP.
-
-| Length | Render mode | Native ebur128 | ebur128 at 192 kHz | loudnorm post-export reporting | loudnorm unity control |
-| --- | --- | --- | --- | --- | --- |
-| 10 s | linear | −15.4 / −12.4 | −15.5 / −12.4 | −16.02 / −12.38 | −15.47 / −12.39 |
-| 125 s | linear | −15.9 / −12.9 | −16.0 / −12.9 | −16.02 / −12.88 | −15.97 / −12.89 |
-
-Reference is native post-decode ebur128. The loudnorm post-export pass remains a supporting check. Either missing −16 ±0.5 LUFS or the −1.5 dBTP ceiling blocks technical validation. Both passing still leaves approval to the user. These are meter estimates at their reported precision.
-
-The mismatch is isolated to the reporting path. Upsampled ebur128 stayed close to its native reading. On the same final PCM, the explicit linear unity measurement shifted loudnorm from −16.02 to −15.47 LUFS at 10 s and the relative gate from −26.02 to −25.47 LUFS. The block trace shows the level drop halfway through the file. FFmpeg's source shows that the buffered reporting path calls the input meter again during EOF drain. That is consistent with giving excess weight to the quieter tail, with a larger effect on short material. The exact frame contribution was not instrumented in this Windows binary. Both **renders** used linear mode. [FFmpeg loudnorm source](https://ffmpeg.org/doxygen/trunk/af__loudnorm_8c_source.html)
-
-[Meter and checksum manifest](evidence/followup/radio-meters.json) · [Retained 10-second FLAC](evidence/followup/radio-10.flac) · [10-second gating trace](evidence/followup/ebur128Blocks-10.txt). The manifest records SHA-256 of both encoded FLACs and their decoded PCM. Larger local outputs are in exports/rc-qa/followup-radio-final.
-
-## F05 and F06 evidence
-
-The clean checkout copy installed 134 packages with scripts disabled and reported 2 vulnerabilities, 1 moderate and 1 high. The known affected installation tree includes onnxruntime-node and adm-zip. No force upgrade or model download was performed. [Install log](evidence/followup/install.log) · [Clean MCP smoke](evidence/followup/clean-smoke.log) · [Security report](SECURITY_REPORT.md)
-
-Edge exported full 665-second WAV and MP4 and a 5-second MP4 from album time 660 s. Both MP4s had matching stream durations and stream starts at zero. The 1777 Hz Track 10 cue measured at 662.2 s in both full files and 2.2 s in the preview. All ten fixture input checksums matched. Karaoke measured 1.000 s and the short measured 0.666667 s. Heavy outputs are under exports/rc-qa/followup-final-cue. [Cue measurements and output hashes](evidence/followup/album-cue.json) · [52-test regression](evidence/followup/regression.log) · [Edge draft and locked transition](evidence/followup/browser-transition.log)
-
-## Production protection
-
-Before/after SHA-256 of the album JSON is AEC33EDFB74974908DD600BE841F68A2F203F414BEE3394112E93CEFE03EC134. Track 04 remains locked to b7b2e138-9d02-43dc-a2f8-9ddb46eda795. Its WAV SHA-256 is 04A26AE09FD97D4C7CD17B7F4710EAEC0D7A34246286B4195EF3771BC326592A. Track 03 still lacks a verified WAV for the selected take. Production stayed read-only. No mastering, render, artistic approval or Suno credits were applied to the real album.
+Production album JSON SHA‑256 before and after was AEC33EDFB74974908DD600BE841F68A2F203F414BEE3394112E93CEFE03EC134. Track 04 WAV SHA‑256 was 04A26AE09FD97D4C7CD17B7F4710EAEC0D7A34246286B4195EF3771BC326592A, locked version b7b2e138-9d02-43dc-a2f8-9ddb46eda795. The production album was read-only. No mastering, render, purchase, merge, push or publish.

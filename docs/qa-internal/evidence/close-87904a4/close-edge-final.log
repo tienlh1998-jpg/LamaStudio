@@ -1,0 +1,2 @@
+PASS: Edge locked and draft transitions; 240000 frames per draft clip, gap 24000 frames, mono/A-B, notes across browser contexts, byte-identical track download and draft export guard.
+PASS: Edge Radio audition, final blocked before explicit approval, final byte stream available after approval.
