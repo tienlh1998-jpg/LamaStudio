@@ -1,0 +1,239 @@
+import { audioInputArgs } from './audio-format.mjs';
+import { copyFile, mkdir, readFile, readdir, rm, stat, statfs, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+import { z } from 'zod';
+import { atomicJson } from './project-store.mjs';
+import { masterAudio, masterFormat } from './audio-master.mjs';
+import { quickMetrics } from './source-tools.mjs';
+import { guardWorkspacePath } from './mcp-service.mjs';
+
+const UUID = z.string().regex(/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/);
+const title = z.string().trim().min(1).max(160);
+const seconds = z.number().min(0).max(30);
+const adjustment = z.strictObject({
+  gap: seconds.default(0), crossfade: seconds.default(0), fadeIn: seconds.default(0), fadeOut: seconds.default(0),
+  targetLufs: z.union([z.literal(-14), z.literal(-16), z.literal(-23), z.null()]).default(null)
+});
+const trackEdit = z.strictObject({ id: UUID, title, ...adjustment.shape });
+const rate = 48000;
+const samples = seconds => Math.round(seconds * rate);
+const fail = (status, message) => Object.assign(new Error(message), { status });
+const validated = (schema, value) => {
+  const result = schema.safeParse(value);
+  if (!result.success) throw fail(400, 'Invalid album data.');
+  return result.data;
+};
+
+export class AlbumStore {
+  constructor(dataRoot, sourceStore) {
+    this.dataRoot = dataRoot;
+    this.root = path.join(dataRoot, 'albums');
+    this.sourceStore = sourceStore;
+    this.queue = Promise.resolve();
+  }
+  folder(id) { return path.join(this.root, validated(UUID, id)); }
+  file(id) { return path.join(this.folder(id), 'album.json'); }
+  audio(id, trackId) { return path.join(this.folder(id), 'tracks', `${validated(UUID, trackId)}.wav`); }
+
+  async read(id) {
+    const filename = this.file(id);
+    await guardWorkspacePath(this.dataRoot, filename);
+    try { return JSON.parse(await readFile(filename, 'utf8')); }
+    catch (error) {
+      if (error.code === 'ENOENT') throw fail(404, 'Album not found.');
+      throw error;
+    }
+  }
+  async list() {
+    await guardWorkspacePath(this.dataRoot, this.root);
+    const files = await readdir(this.root).catch(error => {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    });
+    return Promise.all(files.filter(id => UUID.safeParse(id).success).map(id => this.read(id)));
+  }
+  async create(value) {
+    const fields = validated(z.strictObject({ title, artist: z.string().max(160).default('') }), value);
+    const album = { id: randomUUID(), schemaVersion: 1, revision: 1, ...fields, tracks: [] };
+    await guardWorkspacePath(this.dataRoot, this.file(album.id));
+    await atomicJson(this.file(album.id), album);
+    return album;
+  }
+  mutate(id, revision, action) {
+    const operation = this.queue.catch(() => {}).then(async () => {
+      const current = await this.read(id);
+      if (current.revision !== revision) throw fail(409, 'Album revision conflict.');
+      return action(current);
+    });
+    this.queue = operation;
+    return operation;
+  }
+  async update(id, value) {
+    const input = validated(z.strictObject({ title, artist: z.string().max(160), revision: z.number().int(), tracks: z.array(trackEdit).max(50) }), value);
+    return this.mutate(id, input.revision, async current => {
+      const seen = new Set();
+      const tracks = input.tracks.map(edit => {
+        const locked = current.tracks.find(track => track.id === edit.id);
+        if (!locked || seen.has(edit.id) || (edit.gap && edit.crossfade)) throw fail(400, 'Invalid track order or transition.');
+        seen.add(edit.id);
+        return { ...locked, ...edit };
+      });
+      const album = { ...current, title: input.title, artist: input.artist, tracks, revision: current.revision + 1 };
+      await atomicJson(this.file(id), album);
+      return album;
+    });
+  }
+  async lock(id, value) {
+    const input = validated(z.strictObject({ revision: z.number().int(), sourceRevision: z.number().int(),
+      sourceId: UUID, versionId: UUID, title: title.optional() }), value);
+    return this.mutate(id, input.revision, async current => {
+      if (current.tracks.length >= 50) throw fail(429, 'The album supports up to 50 tracks.');
+      await guardWorkspacePath(this.dataRoot, this.sourceStore.sourceFile(input.sourceId));
+      await guardWorkspacePath(this.dataRoot, this.sourceStore.backupFile(input.sourceId));
+      const source = await this.sourceStore.read(input.sourceId);
+      if (!source || source.revision !== input.sourceRevision || source.approvedVersionId !== input.versionId) {
+        throw fail(409, 'The selected version is no longer the approved source master.');
+      }
+      const version = source.versions.find(item => item.id === input.versionId);
+      if (!version) throw fail(404, 'Approved version not found.');
+      const track = { id: randomUUID(), title: input.title ?? source.title, sourceId: source.id,
+        sourceRevision: source.revision, takeId: version.takeId, versionId: version.id, metrics: version.metrics,
+        ...adjustment.parse({}) };
+      const from = this.sourceStore.versionPath(source.id, version);
+      const to = this.audio(id, track.id);
+      await guardWorkspacePath(this.dataRoot, from);
+      await guardWorkspacePath(this.dataRoot, to);
+      await mkdir(path.dirname(to), { recursive: true });
+      await copyFile(from, to, constants.COPYFILE_EXCL);
+      try {
+        const latest = await this.sourceStore.read(source.id);
+        if (latest?.revision !== source.revision) throw fail(409, 'Source changed while locking.');
+        const album = { ...current, tracks: [...current.tracks, track], revision: current.revision + 1 };
+        await atomicJson(this.file(id), album);
+        return album;
+      } catch (error) {
+        await rm(to, { force: true });
+        throw error;
+      }
+    });
+  }
+}
+
+export function albumTimeline(tracks) {
+  let cursor = 0;
+  return tracks.map((track, index) => {
+    const previous = tracks[index - 1];
+    const overlap = index ? samples(previous.crossfade) : 0;
+    if (overlap && (overlap >= previous.frames || overlap + (index < tracks.length - 1 ? samples(track.crossfade) : 0) >= track.frames)) throw fail(400, 'Crossfade exceeds a track boundary.');
+    if (samples(track.fadeIn) + samples(track.fadeOut) > track.frames) throw fail(400, 'Track fades exceed the track duration.');
+    const start = cursor + (index ? samples(previous.gap) : 0) - overlap;
+    cursor = start + track.frames;
+    return { index: index + 1, title: track.title, trackId: track.id, startFrame: start, endFrame: cursor,
+      start: start / rate, end: cursor / rate };
+  });
+}
+
+export async function renderAlbum({ album, scope, workDir, outputPath, format, edition, signal, runFFmpeg, progress }) {
+  if (!album.tracks.length) throw fail(400, 'The album has no locked tracks.');
+  if (!['wav24', 'flac'].includes(format) || !['clean', 'radio'].includes(edition)) throw fail(400, 'Unsupported album format or edition.');
+  const encoding = masterFormat(format);
+  await mkdir(workDir, { recursive: true });
+  const disk = await statfs(workDir);
+  const available = disk.bavail * disk.bsize;
+  const maxFrames = 2 * 3600 * rate;
+  let frames = 0;
+  const staged = [];
+  for (const [index, track] of album.tracks.entries()) {
+    signal.throwIfAborted();
+    const sourcePath = scope.audio(album.id, track.id);
+    await guardWorkspacePath(scope.dataRoot, sourcePath);
+    const source = await quickMetrics(sourcePath, signal);
+    if (!source.duration || frames + samples(source.duration) > maxFrames) throw fail(429, 'Album audio exceeds two hours.');
+    const estimated = (frames + samples(source.duration)) * 16;
+    if (estimated > available * .8) throw fail(429, 'Insufficient workspace disk space.');
+    let input = sourcePath;
+    if (track.targetLufs !== null) {
+      input = path.join(workDir, `master-${index}.wav`);
+      await masterAudio({ inputPath: sourcePath, outputPath: input, targetLufs: track.targetLufs,
+        truePeak: -1.5, format: 'wavFloat32', signal });
+    }
+    const pcm = path.join(workDir, `track-${index}.f32`);
+    await runFFmpeg(['-n', ...audioInputArgs(input), '-map', '0:a:0', '-vn', '-ar', String(rate), '-ac', '2',
+      '-c:a', 'pcm_f32le', '-f', 'f32le', pcm], signal);
+    if (input !== sourcePath) await rm(input, { force: true });
+    const trackFrames = (await stat(pcm)).size / 8;
+    if (!Number.isInteger(trackFrames) || trackFrames <= 0) throw fail(422, 'Invalid staged track audio.');
+    frames += trackFrames;
+    if (frames > maxFrames) throw fail(429, 'Album audio exceeds two hours.');
+    const after = await quickMetrics(pcm, signal, { sampleRate: rate, channels: 2 });
+    staged.push({ ...track, before: source, after, pcm, frames: trackFrames });
+    progress(5 + (index + 1) / album.tracks.length * 58, `Track ${index + 1}/${album.tracks.length}`);
+  }
+  const chapters = albumTimeline(staged);
+  const filter = [];
+  const args = ['-n'];
+  for (const [index, track] of staged.entries()) {
+    args.push('-f', 'f32le', '-ar', String(rate), '-ac', '2', '-i', track.pcm);
+    const effects = [];
+    if (track.fadeIn) effects.push(`afade=t=in:ss=0:ns=${samples(track.fadeIn)}`);
+    if (track.fadeOut) effects.push(`afade=t=out:ss=${track.frames - samples(track.fadeOut)}:ns=${samples(track.fadeOut)}`);
+    if (track.gap && index < staged.length - 1) effects.push(`apad=pad_len=${samples(track.gap)}`);
+    filter.push(`[${index}:a]${effects.join(',') || 'anull'}[t${index}]`);
+  }
+  let mix = 't0';
+  for (let index = 1; index < staged.length; index++) {
+    const overlap = samples(staged[index - 1].crossfade);
+    const transition = overlap ? `acrossfade=ns=${overlap}:c1=tri:c2=tri` : 'concat=n=2:v=0:a=1';
+    filter.push(`[${mix}][t${index}]${transition}[m${index}]`);
+    mix = `m${index}`;
+  }
+  const clean = edition === 'radio' ? path.join(workDir, 'clean.wav') : outputPath;
+  const cleanEncoding = edition === 'radio' ? masterFormat('wavFloat32') : encoding;
+  await runFFmpeg([...args, '-filter_complex_threads', '1', '-filter_complex', filter.join(';'), '-map', `[${mix}]`,
+    '-c:a', ...cleanEncoding.codec, '-metadata', `album=${album.title}`, '-metadata', `artist=${album.artist}`,
+    '-f', cleanEncoding.extension, clean], signal, { progressStart: 65, progressEnd: 89, duration: chapters.at(-1).end, onProgress: progress });
+  if (edition === 'radio') {
+    await masterAudio({ inputPath: clean, outputPath, targetLufs: -16, truePeak: -1.5, format, signal });
+  }
+  const qc = await quickMetrics(outputPath, signal);
+  const duration = chapters.at(-1).end;
+  if (qc.duration === null || Math.abs(qc.duration - duration) > .02) throw fail(422, 'Album duration differs from its chapter timeline.');
+  signal.throwIfAborted();
+  return { albumId: album.id, revision: album.revision, format, edition, chapters, qc,
+    timelineFrames: chapters.at(-1).endFrame, sampleRate: rate,
+    tracks: staged.map(({ id, title, frames, before, after, targetLufs }) => ({ id, title, frames, before, after, targetLufs })) };
+}
+
+function assTime(seconds) {
+  const ticks = Math.round(seconds * 100);
+  const pad = value => String(value).padStart(2, '0');
+  return `${Math.floor(ticks / 360000)}:${pad(Math.floor(ticks / 6000) % 60)}:${pad(Math.floor(ticks / 100) % 60)}.${pad(ticks % 100)}`;
+}
+
+export async function renderAlbumVideo({ album, report, audioPath, workDir, outputPath, backgroundPath, signal, runFFmpeg, progress }) {
+  const safeText = value => String(value).replace(/[{}\\\r\n\x00-\x1f]/g, ' ');
+  const duration = report.chapters.at(-1).end;
+  const captions = [
+    '[Script Info]', 'ScriptType: v4.00+', 'PlayResX: 1920', 'PlayResY: 1080',
+    '[V4+ Styles]',
+    'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
+    'Style: Album,Arial,62,&H00FFFFFF,&H000000FF,&H00202116,&H00000000,1,0,0,0,100,100,0,0,1,1,0,8,160,160,150,1',
+    'Style: Track,Arial,46,&H00F2E0AF,&H000000FF,&H00202116,&H00000000,0,0,0,0,100,100,0,0,1,1,0,2,160,160,160,1',
+    '[Events]', 'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
+    `Dialogue: 0,0:00:00.00,${assTime(duration)},Album,,0,0,0,,${safeText(album.title)}${album.artist ? ' — ' + safeText(album.artist) : ''}`,
+    ...report.chapters.map((chapter, index) => `Dialogue: 0,${assTime(chapter.start)},${assTime(report.chapters[index + 1]?.start ?? duration)},Track,,0,0,0,,${chapter.index} / ${report.chapters.length}    ${safeText(chapter.title)}`)
+  ];
+  await writeFile(path.join(workDir, 'album.ass'), captions.join('\n'), { flag: 'wx' });
+  const waves = '[0:a]showwaves=s=1480x280:mode=line:colors=0xAFDCF2|0x9BE2BC:rate=24';
+  const graph = backgroundPath
+    ? `${waves},format=rgba,colorkey=0x000000:0.04:0.12[waves];[1:v]scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,setsar=1,loop=loop=-1:size=1:start=0,setpts=N/(24*TB),eq=brightness=-0.18[cover];[cover][waves]overlay=x=220:y=400:shortest=1,ass=album.ass[video]`
+    : `${waves},format=yuv420p,pad=1920:1080:220:400:color=0x151D29,ass=album.ass[video]`;
+  const background = backgroundPath ? ['-protocol_whitelist', 'file', '-format_whitelist', 'png_pipe,jpeg_pipe,webp_pipe,image2', '-i', backgroundPath] : [];
+  await runFFmpeg(['-n', ...audioInputArgs(audioPath), ...background,
+    '-filter_complex', graph,
+    '-map', '[video]', '-map', '0:a:0', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21',
+    '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-f', 'mp4', outputPath],
+  signal, { cwd: workDir, duration, progressStart: 90, progressEnd: 99, onProgress: progress });
+}

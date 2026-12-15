@@ -2,9 +2,14 @@
 
 | Classification | Capability | Status |
 | --- | --- | --- |
-| EXISTING | Source/take/version store, project backups, lyric, karaoke, video, shorts, references, vocal QC | Existing entry points retained |
-| REFACTOR | Loudness mastering, version intermediate file precision | Implemented |
-| EXTEND | Analysis coverage, long-file processing | Initial implementation |
-| EXTEND | Format selection, region measurements, restoration, professional chain, engineering UI | Pending |
-| NEW | Treatment plans, AI orchestration, MCP, Album Studio | Pending |
-| DEFERRED | Python DSP worker, VST3, remote MCP | Capability evaluation pending |
+| EXISTING | Project/source recovery, cleanup, karaoke, shorts | PASS on regression or smoke fixtures |
+| EXISTING | Omni CTC, HT-Demucs | NOT VERIFIED, model weights absent |
+| REFACTOR | Audio format policy, FFmpeg discovery, full-file/reference analysis | PASS |
+| EXTEND | Region analysis, metric provenance and spectrogram limits | PASS |
+| EXTEND | Professional effect registry, restoration and chain UI | PASS on registered parameters and fixture tests |
+| EXTEND | A/B and region processing | PASS for crop preview, synchronized position and tapered effect regions |
+| NEW | Rule-based and external AI coordination | PASS for rule-based/manual/agent workflows, DEFERRED for built-in LLM provider |
+| NEW | Local stdio MCP | PASS with opted-in scopes and manual approval |
+| NEW | Album Studio | PASS for locked tracks, audio, chapters, QC and 1080p fixture |
+| DEFERRED | Model-specific and artistic acceptance | BLOCKER pending source WAVs or model validation |
+| DEFERRED | Python, VST3, remote transport, 4K | DEFERRED |

@@ -1,0 +1,142 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
+import { once } from 'node:events';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { AlbumStore } from '../backend/album-studio.mjs';
+import { SourceStore } from '../backend/source-store.mjs';
+import { guardWorkspacePath } from '../backend/mcp-service.mjs';
+import { runFFmpeg } from '../backend/render.mjs';
+
+async function freePort() {
+  const listener = createServer();
+  listener.listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  const { port } = listener.address();
+  listener.close();
+  await once(listener, 'close');
+  return port;
+}
+
+test('stdio tools use the running audio service and enforce scope, approval and revisions', { timeout: 40000 }, async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'lama-mcp-'));
+  const store = new SourceStore(root);
+  const source = await store.create({ title: 'MCP integration' });
+  const outside = await store.create({ title: 'Private source' });
+  const album = await new AlbumStore(root, store).create({ title: 'Fixture album' });
+  const allocation = await store.allocateTake(source.id, '.wav');
+  await mkdir(path.dirname(allocation.path), { recursive: true });
+  await runFFmpeg(['-f', 'lavfi', '-i', 'sine=f=440:r=16000:d=15', allocation.path]);
+  const record = await store.addTake(source.id, { id: allocation.takeId, file: allocation.relativeFile, name: 'fixture.wav', type: 'audio/wav' });
+  const port = await freePort();
+  const token = randomBytes(32).toString('hex');
+  const env = { ...process.env, PORT: String(port), LUMA_MCP_PORT: String(port), LUMA_DATA_DIR: root,
+    LUMA_CONFIG_DIR: path.join(root, 'config'), LUMA_MCP_TOKEN: token, LUMA_MCP_SOURCE_IDS: source.id, LUMA_MCP_ALBUM_IDS: album.id };
+  const child = spawn(process.execPath, ['server.mjs'], { env, stdio: 'ignore', windowsHide: true });
+  const exited = once(child, 'exit');
+  const client = new Client({ name: 'lama-test', version: '1.0.0' });
+  t.after(async () => {
+    await client.close().catch(() => {});
+    child.kill();
+    await exited;
+    await rm(root, { recursive: true, force: true });
+  });
+  const origin = `http://127.0.0.1:${port}`;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if (await fetch(`${origin}/api/health`).then(response => response.ok).catch(() => false)) break;
+    if (attempt === 99) throw new Error('Test app failed to start.');
+    await delay(45);
+  }
+  await client.connect(new StdioClientTransport({
+    command: process.execPath, args: ['backend/mcp-server.mjs'], env
+  }));
+  assert.ok((await client.listTools()).tools.some(tool => tool.name === 'render_preview'));
+  const call = async (name, args) => client.callTool({ name, arguments: args });
+  const value = async (name, args) => {
+    const response = await call(name, args);
+    assert.equal(response.isError, false, JSON.stringify(response.structuredContent));
+    return response.structuredContent;
+  };
+  const wait = async jobId => {
+    for (let attempt = 0; attempt < 200; attempt++) {
+      const { job } = await value('get_job_result', { jobId });
+      if (job.state !== 'running') return job;
+      await delay(45);
+    }
+    throw new Error('Audio job timed out.');
+  };
+  assert.deepEqual((await value('list_sources', {})).sources.map(item => item.id), [source.id]);
+  assert.equal((await call('get_source', { sourceId: outside.id })).structuredContent.code, 'FORBIDDEN');
+  assert.equal((await call('get_source', { sourceId: '../private' })).isError, true);
+  assert.equal((await call('get_job_status', { jobId: randomUUID() })).structuredContent.code, 'NOT_FOUND');
+  assert.equal((await fetch(`${origin}/api/mcp`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"name":"list_sources","args":{}}'
+  })).status, 401);
+
+  const takeId = allocation.takeId;
+  const input = { sourceId: source.id, takeId, revision: record.revision, steps: [{ type: 'gain', gain: -3 }] };
+  assert.equal((await call('render_version', { ...input, revision: 999 })).structuredContent.code, 'CONFLICT');
+  const previewArgs = { ...input, region: { start: 1, end: 4 }, requestId: randomUUID() };
+  const [first, second] = await Promise.all([value('render_preview', previewArgs), value('render_preview', previewArgs)]);
+  assert.equal(first.job.id, second.job.id);
+  assert.equal((await call('render_preview', { ...previewArgs, region: { start: 2, end: 4 } })).structuredContent.code, 'CONFLICT');
+  const preview = await wait(first.job.id);
+  assert.equal(preview.state, 'done', JSON.stringify(preview));
+  assert.ok(Math.abs(preview.result.after.lufs - preview.result.before.lufs + 3) < .2);
+  assert.equal((await fetch(origin + preview.result.previewUrl)).headers.get('content-type'), 'audio/wav');
+
+  const analysis = { sourceId: source.id, revision: record.revision, targetType: 'take', targetId: takeId };
+  const { job: cancelled } = await value('analyze_audio', analysis);
+  await value('cancel_job', { jobId: cancelled.id });
+  assert.equal((await wait(cancelled.id)).state, 'cancelled');
+
+  const { job: render } = await value('render_version', input);
+  const actual = await wait(render.id);
+  assert.equal(actual.state, 'done', JSON.stringify(actual));
+  const versionId = actual.result.version.id;
+  const version = { sourceId: source.id, versionId };
+  const committed = (await value('get_source', { sourceId: source.id })).source;
+  assert.equal((await value('request_version_approval', version)).approved, false);
+  const pending = await fetch(`${origin}/api/sources/${source.id}`).then(response => response.json());
+  assert.deepEqual(pending.pendingVersionApprovals, [versionId]);
+  const adopt = { ...version, revision: committed.revision, requestId: randomUUID() };
+  assert.equal((await call('adopt_approved_version', adopt)).structuredContent.code, 'CONFLICT');
+  const approved = await fetch(`${origin}/api/sources/${source.id}/versions/${versionId}/approve`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ expectedRevision: committed.revision })
+  }).then(response => response.json());
+  assert.equal((await value('get_approval_status', version)).approved, true);
+  assert.ok((await value('adopt_approved_version', { ...adopt, revision: approved.revision })).asset.id);
+  const lockedResponse = await fetch(`${origin}/api/albums/${album.id}/lock`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ revision: album.revision, sourceId: source.id, sourceRevision: approved.revision, versionId })
+  });
+  const locked = await lockedResponse.json();
+  assert.equal(lockedResponse.status, 201, JSON.stringify(locked));
+  assert.equal((await value('get_album', { albumId: album.id })).album.tracks[0].versionId, versionId);
+  const { job: albumJob } = await value('render_album', { albumId: album.id, revision: locked.revision, format: 'flac', edition: 'radio' });
+  const radio = await wait(albumJob.id);
+  assert.equal(radio.state, 'done', JSON.stringify(radio));
+  assert.equal(radio.result.report.chapters.length, 1);
+  assert.equal((await fetch(origin + radio.result.audioUrl)).headers.get('content-type'), 'audio/flac');
+});
+
+test('workspace path validation rejects traversal and Windows directory junctions', async t => {
+  const base = await mkdtemp(path.join(tmpdir(), 'lama-boundary-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const root = path.join(base, 'inside');
+  const outside = path.join(base, 'outside');
+  await Promise.all([mkdir(root), mkdir(outside)]);
+  await writeFile(path.join(outside, 'file'), 'outside');
+  const linked = path.join(root, 'link');
+  await symlink(outside, linked, process.platform === 'win32' ? 'junction' : 'dir');
+  await assert.rejects(guardWorkspacePath(root, path.join(linked, 'file')), { status: 403 });
+  await assert.rejects(guardWorkspacePath(root, outside), { status: 403 });
+});

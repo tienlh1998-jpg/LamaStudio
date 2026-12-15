@@ -1,12 +1,13 @@
+import { audioInputArgs, audioOutputArgs } from './audio-format.mjs';
 import { spawn } from 'node:child_process';
-import { copyFile, mkdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, link, mkdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import ffmpeg from 'ffmpeg-static';
+import ffmpeg from './ffmpeg-runtime.mjs';
 import { processDenoise } from './audio-filters.mjs';
 import { masterAudio } from './audio-master.mjs';
 import { analyzeReference } from './audio-analysis.mjs';
-import { normalizeSteps } from './source-store.mjs';
+import { compileEffect, isStereoEffect, normalizeSteps } from './effect-registry.mjs';
 
 function capture(args, signal) {
   return new Promise((resolve, reject) => {
@@ -24,26 +25,42 @@ function number(pattern, text, fallback = null) {
 }
 
 export async function renderVersion({ takePath, steps, outputPath, workDir, signal, referenceProfiles = new Map(), onProgress = () => {}, runFFmpeg }) {
-  if (!Array.isArray(steps) || !steps.length || steps.length > 10) throw new Error('Version cần từ 1 đến 10 bước xử lý.');
   if (typeof runFFmpeg !== 'function') throw new Error('Bộ xử lý âm thanh chưa sẵn sàng.');
+  steps = normalizeSteps(steps);
   await mkdir(workDir, { recursive: true });
   await mkdir(path.dirname(outputPath), { recursive: true });
   let current = takePath;
+  if (steps.some(step => step.enabled && step.region)) {
+    const { duration } = await quickMetrics(takePath, signal);
+    if (duration === null || steps.some(step => step.enabled && step.region?.end > duration + .005)) {
+      throw Object.assign(new Error('Vùng áp dụng vượt thời lượng nguồn.'), { status: 400 });
+    }
+  }
   for (const [index, step] of steps.entries()) {
     signal?.throwIfAborted();
+    if (!step.enabled) continue;
     const output = path.join(workDir, `step-${index}.wav`);
     const mappedProgress = (value, message) => {
       const ratio = Number.isFinite(Number(value)) ? Math.max(0, Math.min(100, Number(value))) / 100 : 0;
       onProgress(5 + ((index + ratio) / steps.length) * 75, message || `Đang xử lý bước ${index + 1}/${steps.length}`);
     };
-    if (step.type === 'denoise') {
+    const effect = compileEffect(step);
+    if (effect) {
+      if (isStereoEffect(step)) {
+        const info = await capture([...audioInputArgs(current), '-t', '0', '-map', '0:a:0', '-f', 'null', '-'], signal);
+        if (!/Stream #.*Audio:.*?,\s*stereo(?:,|\s)/.test(info)) throw new Error('Stereo effects require a stereo source.');
+      }
+      await runFFmpeg(['-y', ...audioInputArgs(current), '-map', '0:a:0', '-vn', '-af', effect, ...audioOutputArgs('wavFloat32'), output], signal, {
+        progressStart: 0, progressEnd: 97, message: step.type, onProgress: mappedProgress
+      });
+    } else if (step.type === 'denoise') {
       await processDenoise({ inputPath: current, outputPath: output, strength: step.strength, intermediate: true, runFFmpeg, signal, onProgress: mappedProgress });
     } else if (step.type === 'deharsh') {
-      const { mode, strength, frequency } = normalizeSteps([step])[0];
+      const { mode, strength, frequency } = step;
       const cut = (center, q, maxDb) => `equalizer=f=${center}:t=q:w=${q}:g=${(-maxDb * strength).toFixed(2)}:r=f64`;
       const filters = mode === 'whistle' ? [cut(frequency, 9, 12)] : [cut(3200, 1.4, 3), cut(6700, 2, 4)];
       const filter = strength ? filters.join(',') : 'anull';
-      await runFFmpeg(['-y', '-i', current, '-map', '0:a:0', '-vn', '-af', filter, '-c:a', 'pcm_f32le', output], signal, {
+      await runFFmpeg(['-y', ...audioInputArgs(current), '-map', '0:a:0', '-vn', '-af', filter, ...audioOutputArgs('wavFloat32'), output], signal, {
         progressStart: 0, progressEnd: 95, message: 'Đang giảm gắt / tiếng rít', onProgress: mappedProgress
       });
     } else if (step.type === 'loudnorm') {
@@ -65,26 +82,46 @@ export async function renderVersion({ takePath, steps, outputPath, workDir, sign
       const raw = centers.map(center => { const ref = bandAt(profile.bands, center); const own = bandAt(target.bands, center); return Number.isFinite(ref) && Number.isFinite(own) ? Math.max(-9, Math.min(9, (ref - own) * step.strength)) : 0; });
       const smoothed = raw.map((value, bandIndex) => { const slice = raw.slice(Math.max(0, bandIndex - 1), Math.min(raw.length, bandIndex + 2)); return slice.reduce((sum, item) => sum + item, 0) / slice.length; }).map(value => Math.round(value * 10) / 10);
       const filters = centers.map((center, bandIndex) => ({ center, gain: smoothed[bandIndex] })).filter(item => Math.abs(item.gain) >= .5).map(item => `equalizer=f=${item.center}:width_type=o:width=1.5:g=${item.gain}`).join(',');
-      await runFFmpeg(['-y', '-i', current, '-map', '0:a:0', '-af', filters || 'anull', '-c:a', 'pcm_f32le', '-f', 'wav', output], signal, { progressStart: 5 + index / steps.length * 75, progressEnd: 5 + (index + .9) / steps.length * 75, message: 'Đang áp dụng Match EQ', onProgress });
+      await runFFmpeg(['-y', ...audioInputArgs(current), '-map', '0:a:0', '-af', filters || 'anull', ...audioOutputArgs('wavFloat32'), output], signal, { progressStart: 5 + index / steps.length * 75, progressEnd: 5 + (index + .9) / steps.length * 75, message: 'Đang áp dụng Match EQ', onProgress });
     } else throw new Error('Bước xử lý không hợp lệ.');
-    current = output;
+    let next = output;
+    if (step.region) {
+      next = path.join(workDir, `region-${index}.wav`);
+      const { start, end } = step.region;
+      const fade = .01;
+      const graph = [
+        '[0:a:0]asplit=2[before_in][after_in]',
+        `[before_in]atrim=end=${start + fade},asetpts=PTS-STARTPTS[before]`,
+        `[1:a:0]atrim=start=${start}:end=${end},asetpts=PTS-STARTPTS[wet]`,
+        `[after_in]atrim=start=${end - fade},asetpts=PTS-STARTPTS[after]`,
+        `[before][wet]acrossfade=d=${fade}:c1=tri:c2=tri[entry]`,
+        `[entry][after]acrossfade=d=${fade}:c1=tri:c2=tri[out]`
+      ].join(';');
+      await runFFmpeg(['-n', ...audioInputArgs(current), ...audioInputArgs(output), '-filter_complex', graph,
+        '-map', '[out]', ...audioOutputArgs('wavFloat32'), next], signal);
+      await rm(output, { force: true });
+    }
+    if (current !== takePath) await rm(current, { force: true });
+    current = next;
   }
   signal?.throwIfAborted();
   onProgress(84, 'Đang chuẩn hóa WAV 24-bit');
-  const temporary = `${outputPath}.part`;
+  const temporary = `${outputPath}.${randomUUID()}.part`;
   try {
-    await runFFmpeg(['-y', '-i', current, '-map', '0:a:0', '-vn', '-c:a', 'pcm_s24le', '-f', 'wav', temporary], signal, { progressStart: 84, progressEnd: 97, message: 'Đang chuẩn hóa WAV 24-bit', onProgress });
+    await runFFmpeg(['-y', ...audioInputArgs(current), '-map', '0:a:0', '-vn', ...audioOutputArgs('wav24'), temporary], signal, { progressStart: 84, progressEnd: 97, message: 'Đang chuẩn hóa WAV 24-bit', onProgress });
     signal?.throwIfAborted();
-    await rename(temporary, outputPath);
-  } catch (error) {
+    await link(temporary, outputPath);
+  } finally {
     await rm(temporary, { force: true }).catch(() => {});
-    throw error;
   }
   onProgress(100, 'Version đã sẵn sàng');
 }
 
-export async function quickMetrics(inputPath, signal) {
-  const stderr = await capture(['-i', inputPath, '-af', 'ebur128=peak=true:framelog=verbose,astats=metadata=0:reset=0', '-f', 'null', '-'], signal);
+export async function quickMetrics(inputPath, signal, rawPcm) {
+  const input = rawPcm
+    ? ['-f', 'f32le', '-ar', String(rawPcm.sampleRate), '-ac', String(rawPcm.channels), '-i', inputPath]
+    : audioInputArgs(inputPath);
+  const stderr = await capture([...input, '-map', '0:a:0', '-af', 'ebur128=peak=true:framelog=verbose,astats=metadata=0:reset=0', '-f', 'null', '-'], signal);
   const durationMatch = /Duration:\s*(\d+):(\d+):([\d.]+)/.exec(stderr);
   const duration = durationMatch ? Number(durationMatch[1]) * 3600 + Number(durationMatch[2]) * 60 + Number(durationMatch[3]) : null;
   const lufs = number(/I:\s*(-?[\d.]+|-inf) LUFS/g, stderr);
@@ -92,7 +129,7 @@ export async function quickMetrics(inputPath, signal) {
   const overall = stderr.lastIndexOf('Overall') >= 0 ? stderr.slice(stderr.lastIndexOf('Overall')) : stderr;
   const peakDb = number(/Peak level dB:\s*(-?[\d.]+|-inf)/g, overall);
   const rmsDb = number(/RMS level dB:\s*(-?[\d.]+|-inf)/g, overall);
-  return { lufs, truePeakDb, crestDb: peakDb !== null && rmsDb !== null ? peakDb - rmsDb : null, duration };
+  return { lufs: truePeakDb === null ? null : lufs, truePeakDb, crestDb: peakDb !== null && rmsDb !== null ? peakDb - rmsDb : null, duration };
 }
 
 export async function adoptVersion({ versionPath, mediaRoot, name }) {

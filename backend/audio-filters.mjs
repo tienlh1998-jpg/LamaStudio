@@ -1,3 +1,4 @@
+import { audioInputArgs, audioOutputArgs } from './audio-format.mjs';
 import path from 'node:path';
 
 const MAX_CROSSFADE_SECONDS = 5;
@@ -30,8 +31,8 @@ export async function processDenoise({ inputPath, outputPath, strength = 0.5, ru
   const filter = amount === 0 ? 'anull' : `afftdn=nr=${noiseReduction}:nf=${noiseFloor}:rf=${residualFloor}:tn=1:tr=1:gs=6`;
   try {
     await runFFmpeg([
-      '-y', '-i', inputPath, '-map', '0:a:0', '-vn', '-af', filter,
-      ...(intermediate ? ['-c:a', 'pcm_f32le'] : ['-ar', '44100', '-ac', '2', '-c:a', 'pcm_s16le']), '-f', 'wav', outputPath,
+      '-y', ...audioInputArgs(inputPath), '-map', '0:a:0', '-vn', '-af', filter,
+      ...(intermediate ? audioOutputArgs('wavFloat32') : ['-ar', '44100', '-ac', '2', ...audioOutputArgs('wav16')]), outputPath,
     ], signal, { progressStart: 15, progressEnd: 96, message: amount === 0 ? 'Không lọc nhiễu · đang ghi WAV' : 'Đang giảm hiss/fizz, giữ lại nhạc cụ', onProgress });
   } catch (error) {
     if (signal?.aborted) throw new Error('Đã hủy tác vụ.');
@@ -71,10 +72,10 @@ export async function processJoin({ inputPaths, outputPath, crossfade = 0, runFF
   }
 
   const args = ['-y'];
-  for (const filePath of inputPaths) args.push('-i', filePath);
+  for (const filePath of inputPaths) args.push(...audioInputArgs(filePath));
   args.push(
     '-filter_complex', filters.join(';'), '-map', outputLabel, '-vn',
-    '-ar', '44100', '-ac', '2', '-c:a', 'pcm_s16le', '-f', 'wav', outputPath,
+    '-ar', '44100', '-ac', '2', ...audioOutputArgs('wav16'), outputPath,
   );
   try {
     await runFFmpeg(args, signal, { progressStart: 10, progressEnd: 96, message: 'Đang nối nhạc', onProgress });

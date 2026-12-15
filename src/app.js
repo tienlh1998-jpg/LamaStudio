@@ -1,3 +1,4 @@
+import { renderAlbums } from './albums.js';
 import { createProject, demoProject, loadProjects, saveProjects, saveDraft, cacheRecoveryNotice, validateProject, makeId, fonts, normalizeVisualizer, lyricAnimations, overlayAnimations, backgroundAnimations, normalizeOverlay, normalizeBackgroundSlides, backgroundSlideTimeline } from './store.js';
 import { AudioEngine, getDemoAudio, drawVisualizer } from './audio-engine.js';
 import { mixTrackGains, normalizeTrackVolume } from './audio-mix.js';
@@ -101,7 +102,7 @@ function scheduleSave(group) {
 
 function sidebar() {
   const activePage = page === 'source' ? 'sources' : page;
-  return `<aside class="sidebar"><a class="brand" href="#" data-action="home"><span class="brand-mark">${icon('wave')}</span><span class="brand-name">Minh Âm Studio</span></a><nav><div class="nav-group"><span class="nav-group-label">LÀM VIỆC</span>${[['home', 'grid', 'Dự án'], ['sources', 'music', 'Nguồn nhạc']].map(([target, glyph, label]) => `<button data-page="${target}" class="nav-item ${activePage === target ? 'active' : ''}">${icon(glyph)}${label}${target === 'home' ? `<span class="nav-count">${projects.length}</span>` : ''}</button>`).join('')}</div><div class="nav-group"><span class="nav-group-label">SÁNG TẠO</span>${[['templates', 'layers', 'Kho giao diện'], ['tools', 'wave', 'Công cụ']].map(([target, glyph, label]) => `<button data-page="${target}" class="nav-item ${activePage === target ? 'active' : ''}">${icon(glyph)}${label}</button>`).join('')}</div></nav><div class="sidebar-bottom"><div class="local-status"><span></span> Không gian làm việc local</div><p>Dữ liệu dự án được lưu trong<br>trình duyệt trên máy này.</p><div class="profile"><div class="avatar">M</div><div><strong>Minh Âm Studio</strong><small>Local · v0.3</small></div><span class="beta">DEV</span></div></div></aside>`;
+  return `<aside class="sidebar"><a class="brand" href="#" data-action="home"><span class="brand-mark">${icon('wave')}</span><span class="brand-name">Minh Âm Studio</span></a><nav><div class="nav-group"><span class="nav-group-label">LÀM VIỆC</span>${[['home', 'grid', 'Dự án'], ['sources', 'music', 'Nguồn nhạc'], ['albums', 'layers', 'Album Studio']].map(([target, glyph, label]) => `<button data-page="${target}" class="nav-item ${activePage === target ? 'active' : ''}">${icon(glyph)}${label}${target === 'home' ? `<span class="nav-count">${projects.length}</span>` : ''}</button>`).join('')}</div><div class="nav-group"><span class="nav-group-label">SÁNG TẠO</span>${[['templates', 'layers', 'Kho giao diện'], ['tools', 'wave', 'Công cụ']].map(([target, glyph, label]) => `<button data-page="${target}" class="nav-item ${activePage === target ? 'active' : ''}">${icon(glyph)}${label}</button>`).join('')}</div></nav><div class="sidebar-bottom"><div class="local-status"><span></span> Không gian làm việc local</div><p>Dữ liệu dự án được lưu trong<br>trình duyệt trên máy này.</p><div class="profile"><div class="avatar">M</div><div><strong>Minh Âm Studio</strong><small>Local · v0.3</small></div><span class="beta">DEV</span></div></div></aside>`;
 }
 
 function sourceContext() {
@@ -1390,6 +1391,7 @@ app.addEventListener('click', event => {
     if (target === 'home') home();
     else if (target === 'sources') renderSourcesPage(sourceContext());
     else if (target === 'source') openSourceSet(currentSourceId, sourceContext());
+    else if (target === 'albums') renderAlbums({ ...sourceContext(), isActive: () => page === 'albums' });
     else catalog();
   }
   if (button.dataset.tool) audioToolDialog(button.dataset.tool);

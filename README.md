@@ -12,6 +12,12 @@ npm start
 
 Mở http://127.0.0.1:4173. Giữ cửa sổ server hoạt động. Có thể đặt `PORT` để dùng cổng khác; đặt `LUMA_BROWSER` nếu trình duyệt cài ở vị trí khác mặc định.
 
+## Audio Engineering v0.4
+
+- **Nguồn nhạc → Xử lý & Version → Chuỗi hiệu ứng** mở trình chỉnh chuỗi, phân tích vùng, nghe A/B và render version.
+- **Album Studio** khóa các version đã duyệt, sắp xếp bài, thiết lập chuyển đoạn và xuất audio, chapters, QC hoặc MP4.
+- [Cấu hình MCP cục bộ](docs/integrations/MCP_SETUP.md) kèm quyền theo source, project và album. [Trạng thái kiểm thử](docs/upgrade/RELEASE_READINESS.md).
+
 ## Quy trình làm một video
 
 1. Tạo dự án, nhập lời đúng bài hát (mỗi câu một dòng) và chọn nhạc. Có thể nhập lời từ TXT. Nếu đã có video MV kèm nhạc, có thể thêm video trước rồi lấy âm thanh từ video làm nhạc.

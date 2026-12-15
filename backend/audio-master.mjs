@@ -1,21 +1,12 @@
+import { audioInputArgs, audioOutputArgs } from './audio-format.mjs';
+export { audioFormat as masterFormat } from './audio-format.mjs';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { link, rm } from 'node:fs/promises';
-import ffmpeg from 'ffmpeg-static';
+import ffmpeg from './ffmpeg-runtime.mjs';
 
 const TARGET_LRA = 11;
-const FORMATS = {
-  wav16: { extension: 'wav', label: 'WAV 16-bit', codec: ['pcm_s16le'] },
-  wav24: { extension: 'wav', label: 'WAV 24-bit', codec: ['pcm_s24le'] },
-  wavFloat32: { extension: 'wav', label: 'WAV Float32', codec: ['pcm_f32le'] },
-  flac: { extension: 'flac', label: 'FLAC 24-bit', codec: ['flac', '-sample_fmt', 's32', '-bits_per_raw_sample', '24', '-frame_size', '4096'] }
-};
-
-export function masterFormat(format) {
-  if (!Object.hasOwn(FORMATS, format)) throw new Error('Định dạng xuất không hợp lệ.');
-  return FORMATS[format];
-}
 const ALLOWED_TARGETS = [-23, -16, -14];
 const ALLOWED_TRUE_PEAKS = [-1, -1.5, -2];
 
@@ -76,11 +67,11 @@ export async function masterAudio({ inputPath, outputPath, targetLufs = -14, tru
   if (typeof inputPath !== 'string' || !inputPath) throw new Error('File nguồn không hợp lệ.');
   if (typeof outputPath !== 'string' || !outputPath) throw new Error('File kết quả không hợp lệ.');
   validate({ targetLufs, truePeak });
-  const encoding = masterFormat(format);
+  const encoding = audioOutputArgs(format);
 
   onProgress(6, 'Đang đo loudness và true peak');
   const measure = (file, target) => runFFmpegCapture([
-    '-i', file, '-vn', '-map', '0:a:0',
+    ...audioInputArgs(file), '-vn', '-map', '0:a:0',
     '-af', `loudnorm=I=${target}:TP=${truePeak}:LRA=${TARGET_LRA}:print_format=json`,
     '-f', 'null', '-'
   ], signal);
@@ -105,8 +96,8 @@ export async function masterAudio({ inputPath, outputPath, targetLufs = -14, tru
     onProgress(50, targetLufs === null ? 'Đang giữ loudness và hạ true peak' : `Đang đưa về ${target} LUFS`);
     const filter = `loudnorm=I=${target}:TP=${truePeak}:LRA=${TARGET_LRA}:measured_I=${measured.lufs}:measured_TP=${measured.truePeak}:measured_LRA=${measured.lra}:measured_thresh=${measured.thresh}:offset=${measured.offset ?? 0}:linear=true:print_format=json`;
     const secondArgs = [
-      '-y', '-i', inputPath, '-vn', '-map', '0:a:0', '-af', filter,
-      '-ar', String(sampleRate), '-c:a', ...encoding.codec, '-f', encoding.extension, temporary
+      '-y', ...audioInputArgs(inputPath), '-vn', '-map', '0:a:0', '-af', filter,
+      '-ar', String(sampleRate), ...encoding, temporary
     ];
     const duration = parseDuration(firstPass) || 1;
     const secondPass = await runFFmpegCapture(secondArgs, signal, time => {

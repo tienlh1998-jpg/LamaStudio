@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import ffmpeg from 'ffmpeg-static';
+import ffmpeg from '../backend/ffmpeg-runtime.mjs';
 import { ProjectStore } from '../backend/project-store.mjs';
 import { SourceStore, normalizeSteps } from '../backend/source-store.mjs';
 import { renderVersion } from '../backend/source-tools.mjs';

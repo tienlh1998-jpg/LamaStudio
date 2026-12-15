@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { access, readFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import { chromium } from 'playwright-core';
-import ffmpeg from 'ffmpeg-static';
+import ffmpeg from './ffmpeg-runtime.mjs';
 
 export async function browserPath() {
   const candidates = [process.env.LUMA_BROWSER, 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', 'C:/Program Files/Google/Chrome/Application/chrome.exe', '/usr/bin/chromium', '/usr/bin/google-chrome'].filter(Boolean);
@@ -14,7 +14,7 @@ export function runFFmpeg(args, signal, options = {}) {
   return new Promise((resolve, reject) => {
     const startedAt = Date.now(); const label = options.message || 'FFmpeg đang xử lý';
     const progressArgs = options.onProgress ? ['-loglevel', 'info', '-progress', 'pipe:2', '-nostats'] : ['-loglevel', 'error'];
-    const child = spawn(ffmpeg, ['-hide_banner', ...progressArgs, '-threads', '4', ...args], { windowsHide: true, signal });
+    const child = spawn(ffmpeg, ['-hide_banner', ...progressArgs, '-threads', '4', ...args], { windowsHide: true, signal, cwd: options.cwd });
     let diagnostics = ''; let pending = ''; let duration = Number(options.duration) || 0; let lastActivity = 0;
     let currentProgress = Number.isFinite(options.progressStart) ? options.progressStart : 0;
     const emitProgress = outTime => {
@@ -45,10 +45,12 @@ export function runFFmpeg(args, signal, options = {}) {
       const elapsed = Math.floor((Date.now() - startedAt) / 1000);
       options.onProgress(undefined, `${label} · ${elapsed}s`);
     }, 1000) : null;
-    child.on('error', error => { if (heartbeat) clearInterval(heartbeat); reject(error); });
+    let processError;
+    child.on('error', error => { processError = error; if (heartbeat) clearInterval(heartbeat); });
     child.on('close', code => {
       if (heartbeat) clearInterval(heartbeat); if (pending) handleLine(pending);
-      code === 0 ? resolve() : reject(new Error(signal?.aborted ? 'Đã hủy tác vụ.' : `FFmpeg: ${diagnostics.trim() || code}`));
+      if (processError) { reject(processError); return; }
+      code === 0 && !signal?.aborted ? resolve() : reject(new Error(signal?.aborted ? 'Đã hủy tác vụ.' : `FFmpeg: ${diagnostics.trim() || code}`));
     });
   });
 }

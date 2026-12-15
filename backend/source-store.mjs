@@ -2,16 +2,14 @@ import { mkdir, readFile, readdir, rename, rm, stat, copyFile } from 'node:fs/pr
 import { randomUUID, createHash } from 'node:crypto';
 import path from 'node:path';
 import { atomicJson } from './project-store.mjs';
+import { normalizeSteps } from './effect-registry.mjs';
+export { normalizeSteps } from './effect-registry.mjs';
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 export const SOURCE_MIME_EXT = {
   'audio/mpeg': '.mp3', 'audio/wav': '.wav', 'audio/x-wav': '.wav', 'audio/mp4': '.m4a',
   'audio/flac': '.flac', 'audio/ogg': '.ogg', 'audio/aac': '.aac', 'audio/webm': '.webm'
 };
-const STEP_TYPES = new Set(['denoise', 'loudnorm', 'matchEq', 'deharsh']);
-const TARGET_LUFS = [-23, -16, -14];
-const TRUE_PEAKS = [-1, -1.5, -2];
-
 const failure = (message, status = 400, current) => Object.assign(new Error(message), { status, current });
 const text = (value, limit) => typeof value === 'string' ? value.slice(0, limit) : '';
 const validRevision = value => Number.isInteger(value) && value > 0;
@@ -20,37 +18,6 @@ const checksum = value => createHash('sha256').update(JSON.stringify(value)).dig
 function validateRecord(record, id) {
   if (!record || record.schema !== 1 || record.id !== id || !validRevision(record.revision) || typeof record.title !== 'string' || !['takes', 'versions', 'reports'].every(key => Array.isArray(record[key]) && record[key].every(item => item && typeof item === 'object' && UUID.test(item.id)))) throw failure('Metadata Nguồn nhạc không hợp lệ.', 422);
   return record;
-}
-
-export function normalizeSteps(steps) {
-  if (!Array.isArray(steps) || !steps.length || steps.length > 10) throw failure('Version cần từ 1 đến 10 bước xử lý.');
-  return steps.map(step => {
-    if (!step || !STEP_TYPES.has(step.type)) throw failure('Bước xử lý không hợp lệ.');
-    if (step.type === 'deharsh') {
-      const { mode, strength, frequency } = step;
-      if (!['soften', 'whistle'].includes(mode) || !Number.isFinite(strength) || strength < 0 || strength > 1) {
-        throw failure('Chế độ hoặc mức giảm gắt không hợp lệ.');
-      }
-      if (mode === 'soften') return { type: step.type, mode, strength };
-      if (!Number.isInteger(frequency) || frequency < 1000 || frequency > 14000) {
-        throw failure('Tần số tiếng rít phải nằm trong khoảng 1.000–14.000 Hz.');
-      }
-      return { type: step.type, mode, strength, frequency };
-    }
-    if (step.type === 'denoise') {
-      const strength = Number(step.strength);
-      if (!Number.isFinite(strength) || strength < 0 || strength > 1) throw failure('Mức lọc nhiễu phải nằm trong khoảng 0–1.');
-      return { type: 'denoise', strength };
-    }
-    if (step.type === 'matchEq') {
-      const strength = Number(step.strength);
-      if (!UUID.test(step.profileId) || !Number.isFinite(strength) || strength < 0 || strength > 1) throw failure('Bước Match EQ không hợp lệ.');
-      return { type: 'matchEq', profileId: step.profileId, strength };
-    }
-    const targetLufs = Number(step.targetLufs); const truePeak = Number(step.truePeak);
-    if (!TARGET_LUFS.includes(targetLufs) || !TRUE_PEAKS.includes(truePeak)) throw failure('Mức loudness/true peak không hợp lệ.');
-    return { type: 'loudnorm', targetLufs, truePeak };
-  });
 }
 
 export class SourceStore {
@@ -219,9 +186,12 @@ export class SourceStore {
     const versionId = randomUUID(); const relative = `versions/${versionId}.wav`;
     return { versionId, relativeFile: relative, path: path.join(this.folder(id), relative) };
   }
-  async addVersion(id, version) {
+  async addVersion(id, version, expectedRevision) {
     return this.serialize(id, async () => {
       const current = await this.raw(id); if (!current) throw failure('Không tìm thấy Nguồn nhạc.', 404);
+      if (expectedRevision !== undefined && current.revision !== expectedRevision) {
+        throw failure('Source revision conflict.', 409);
+      }
       if (!version || !UUID.test(version.id) || !/^versions\/[a-f0-9-]{36}\.wav$/.test(version.file)) throw failure('Metadata version không hợp lệ.');
       if (!current.takes.some(take => take.id === version.takeId)) throw failure('Take gốc của version không tồn tại.');
       const steps = normalizeSteps(version.steps);
@@ -252,10 +222,11 @@ export class SourceStore {
       await this.writeRecord(next); return this.decorate(next);
     });
   }
-  async addReport(id, fullReport, targetType, targetId) {
+  async addReport(id, fullReport, targetType, targetId, expectedRevision) {
     if (!['take', 'version'].includes(targetType) || !UUID.test(targetId)) throw failure('Đối tượng report không hợp lệ.');
     return this.serialize(id, async () => {
       const current = await this.raw(id); if (!current) throw failure('Không tìm thấy Nguồn nhạc.', 404);
+      if (expectedRevision !== undefined && current.revision !== expectedRevision) throw failure('Source revision conflict.', 409);
       if (targetType === 'take' && !current.takes.some(take => take.id === targetId)) throw failure('Take cần đo không tồn tại.', 404);
       if (targetType === 'version' && !current.versions.some(version => version.id === targetId)) throw failure('Version cần đo không tồn tại.', 404);
       const reportId = randomUUID(); const createdAt = new Date().toISOString();

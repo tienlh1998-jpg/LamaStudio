@@ -1,5 +1,7 @@
 # Architecture
 
-The native HTTP server dispatches background jobs to Node application modules. FFmpeg receives argument arrays. SourceStore maintains takes, reports and immutable derived version files with revision backups. ProjectStore and browser state feed the shared scene renderer for preview and export.
+The native HTTP server dispatches bounded jobs to Node application modules. FFmpeg receives argument arrays. SourceStore maintains takes, full reports and immutable derived versions. ProjectStore and browser state feed the shared scene renderer for karaoke and video export.
 
-The mastering job measures its input, renders to a sibling temporary file and independently measures the encoded output before publishing it with a no-replace hard link. The analysis module reports time coverage for full-file statistics, sampled DSP and the spectrogram. Source effects pass float WAV intermediates to the existing final WAV export.
+The audio format module defines policy for self-contained inputs and four audio encodings. SourceStore and the renderer share the effect registry with HTTP and MCP. Preview jobs crop a selected region, run the same processing pipeline, and return before/after measurements and two local playback URLs.
+
+The MCP stdio child uses the official SDK. A fixed, authenticated endpoint on the running HTTP app validates scope and revisions before calling the same application services. AlbumStore maintains version locks and album revisions. Album rendering stages PCM tracks on disk, streams their transitions through FFmpeg and verifies the result against the sample-derived timeline.

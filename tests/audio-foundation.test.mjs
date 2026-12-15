@@ -5,7 +5,7 @@ import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import ffmpeg from 'ffmpeg-static';
+import ffmpeg from '../backend/ffmpeg-runtime.mjs';
 import { masterAudio } from '../backend/audio-master.mjs';
 import { analyzeAudio } from '../backend/audio-analysis.mjs';
 
@@ -70,4 +70,16 @@ test('mastering encodes each requested format and refuses to replace an existing
     await assert.rejects(masterAudio({ inputPath, outputPath, format }), { code: 'EEXIST' });
     assert.equal(await digest(outputPath), beforeHash);
   }
+});
+
+test('region report uses source coordinates and excludes signal outside the selected interval', async t => {
+  const { inputPath, folder } = await fixture(t, 'aevalsrc=0.25*sin(2*PI*440*t)*between(t\\,2\\,4):s=16000:d=6');
+  const report = await analyzeAudio({ inputPath, outputDir: folder, region: { start: 2, end: 4 } });
+  assert.equal(report.sourceDuration, 6);
+  assert.equal(report.coverage.scope, 'region');
+  assert.deepEqual(report.coverage.spectrogram, { start: 2, end: 4 });
+  assert.ok(report.metrics.lufs > -20);
+  assert.equal(report.provenance.lufs.classification, 'MEASURED');
+  assert.equal(report.provenance.snrDb.classification, report.metrics.snrDb == null ? 'UNKNOWN' : 'ESTIMATED');
+  await assert.rejects(analyzeAudio({ inputPath, outputDir: folder, region: { start: 5, end: 7 } }), { status: 400 });
 });

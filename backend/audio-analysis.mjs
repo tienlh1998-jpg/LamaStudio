@@ -1,7 +1,8 @@
+import { audioInputArgs } from './audio-format.mjs';
 import { spawn } from 'node:child_process';
 import { mkdir, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
-import ffmpeg from 'ffmpeg-static';
+import ffmpeg from './ffmpeg-runtime.mjs';
 
 const RATE = 48000;
 const SEGMENT_SECONDS = 12;
@@ -10,22 +11,36 @@ const HOP = 4096;
 const SPECTROGRAM_SECONDS = 60;
 const BIN_HZ = RATE / FFT_SIZE;
 
-function runFFmpegCapture(args, signal, onTime) {
+function runFFmpegCapture(args, signal, onTime, onDiagnostic) {
   return new Promise((resolve, reject) => {
     const child = spawn(ffmpeg, ['-hide_banner', '-nostats', '-progress', 'pipe:1', ...args], { windowsHide: true, signal });
     let stdout = ''; let stderr = ''; let head = ''; let total = 0;
+    let pending = ''; let processError;
     child.stdout.on('data', chunk => {
       stdout += chunk; const lines = stdout.split(/\r?\n/); stdout = lines.pop() || '';
       for (const line of lines) { const match = /^out_time_us=(\d+)/.exec(line); if (match && onTime) onTime(Number(match[1]) / 1e6); }
     });
     child.stderr.on('data', chunk => {
       const text = chunk.toString();
+      if (onDiagnostic) {
+        const lines = (pending + text).split(/\r?\n/);
+        pending = lines.pop() ?? '';
+        for (const line of lines) onDiagnostic(line);
+      }
       total += text.length;
       if (head.length < 30000) head += text.slice(0, 30000 - head.length);
       stderr = (stderr + text).slice(-1000000);
     });
-    child.on('error', reject);
-    child.on('close', code => code === 0 ? resolve(total <= stderr.length ? stderr : `${head.slice(0, Math.min(head.length, total - stderr.length))}\n${stderr}`) : reject(new Error(signal?.aborted ? 'Đã hủy tác vụ.' : (stderr.slice(-1500) || `FFmpeg dừng (${code}).`))));
+    child.on('error', error => { processError = error; });
+    child.on('close', code => {
+      if (pending) onDiagnostic?.(pending);
+      if (processError) { reject(processError); return; }
+      if (code !== 0 || signal?.aborted) {
+        reject(new Error(signal?.aborted ? 'Đã hủy tác vụ.' : (stderr.slice(-1500) || `FFmpeg dừng (${code}).`)));
+        return;
+      }
+      resolve(total <= stderr.length ? stderr : `${head.slice(0, Math.min(head.length, total - stderr.length))}\n${stderr}`);
+    });
   });
 }
 
@@ -52,7 +67,7 @@ function parseOverall(stderr) {
   const rms = number(/RMS level dB:\s*(-?[\d.]+|-inf)/g, section);
   const dc = number(/DC offset:\s*(-?[\d.]+)/g, section);
   const max = number(/Max level:\s*(-?[\d.]+)/g, section);
-  return { peakDb: peak, rmsDb: rms, dcOffset: dc === null ? 0 : Math.abs(dc), maxLevel: max };
+  return { peakDb: peak, rmsDb: rms, dcOffset: dc === null ? null : Math.abs(dc), maxLevel: max };
 }
 
 function parseLoudness(stderr) {
@@ -63,13 +78,27 @@ function parseLoudness(stderr) {
   };
 }
 
-function parseSilence(stderr, duration) {
-  const starts = [...stderr.matchAll(/silence_start:\s*(-?[\d.]+)/g)].map(match => Number(match[1]));
-  const ends = [...stderr.matchAll(/silence_end:\s*([\d.]+)\s*\|\s*silence_duration:\s*([\d.]+)/g)].map(match => ({ end: Number(match[1]), duration: Number(match[2]) }));
-  let total = ends.reduce((sum, item) => sum + item.duration, 0);
-  let longest = ends.reduce((max, item) => Math.max(max, item.duration), 0);
-  if (starts.length > ends.length && Number.isFinite(duration)) { const tail = Math.max(0, duration - starts.at(-1)); total += tail; longest = Math.max(longest, tail); }
-  return { total: +total.toFixed(2), longest: +longest.toFixed(2) };
+function silenceAccumulator() {
+  let start = null;
+  let total = 0;
+  let longest = 0;
+  return {
+    read(line) {
+      const opening = /silence_start:\s*(-?[\d.]+)/.exec(line);
+      const closing = /silence_duration:\s*([\d.]+)/.exec(line);
+      if (opening) start = Number(opening[1]);
+      if (closing) {
+        const value = Number(closing[1]);
+        total += value;
+        longest = Math.max(longest, value);
+        start = null;
+      }
+    },
+    summarize(duration) {
+      const tail = start === null ? 0 : Math.max(0, duration - start);
+      return { total: +(total + tail).toFixed(2), longest: +Math.max(longest, tail).toFixed(2) };
+    }
+  };
 }
 
 function fft(real, imaginary) {
@@ -234,7 +263,6 @@ function buildReport({ info, sourceDuration = info.duration, overall, loudness, 
   if (!sourceIsMono && merged.stereo && merged.stereo.correlation !== null && merged.stereo.correlation < -.2) add('danger', 'Hai kênh có dấu hiệu ngược pha', `Tương quan L/R ${merged.stereo.correlation.toFixed(2)}.`, 'Kiểm tra pha/nguồn; nghe thử khi chuyển sang mono.');
   else if (!sourceIsMono && merged.stereo && merged.stereo.correlation !== null && merged.stereo.correlation > .985) add('info', 'Gần như mono', `Tương quan L/R ${merged.stereo.correlation.toFixed(2)}.`, 'Nếu muốn không gian stereo rộng hơn, kiểm tra bản mix gốc.');
   if (silence.total >= Math.max(3, duration * .08) || silence.longest >= 3) add('info', 'Nhiều khoảng lặng', `Tổng ${silence.total.toFixed(1)} giây; khoảng dài nhất ${silence.longest.toFixed(1)} giây.`, 'Cắt khoảng lặng nếu không cần.');
-  if (Number.isFinite(sourceDuration) && sourceDuration > duration + .5) add('info', 'Chỉ phân tích 10 phút đầu', `File dài ${sourceDuration.toFixed(0)} giây; số liệu và spectrogram lấy 10 phút đầu.`, 'Cắt bớt hoặc kiểm tra riêng các đoạn còn lại nếu cần.');
   if (clicksPerMinute > 30) add('info', 'Nhiều transient mạnh', `~${clicksPerMinute.toFixed(0)} điểm/1 phút.`, 'Có thể là trống/percussion; nếu nghe như click/pop, kiểm tra file gốc hoặc dùng công cụ sửa click.');
   if (!warnings.length) add('good', 'Không thấy dấu hiệu bất thường rõ', 'Các chỉ số chính nằm trong ngưỡng tham khảo.', 'Vẫn nên nghe trên tai nghe/loa trước khi xuất.');
   const score = Math.max(0, Math.min(100, 100 - warnings.reduce((sum, item) => sum + (item.level === 'danger' ? 25 : item.level === 'warn' ? 12 : item.level === 'info' ? 3 : 0), 0)));
@@ -256,17 +284,26 @@ function buildReport({ info, sourceDuration = info.duration, overall, loudness, 
   };
 }
 
-export async function analyzeAudio({ inputPath, outputDir, signal, progress = () => {} }) {
+export async function analyzeAudio({ inputPath, outputDir, region, signal, progress = () => {} }) {
   if (!ffmpeg) throw new Error('Không tìm thấy FFmpeg để phân tích.');
+  if (region !== undefined && (!region || !Number.isFinite(region.start) || !Number.isFinite(region.end)
+    || region.start < 0 || region.end - region.start < .2 || region.end - region.start > 60)) {
+    throw Object.assign(new Error('Vùng phân tích phải dài từ 0,2 đến 60 giây.'), { status: 400 });
+  }
   await mkdir(outputDir, { recursive: true });
   progress(4, 'Đang đọc thông tin file âm thanh');
   progress(undefined, 'Đang phân tích toàn file…');
-  let duration = null; let info = { duration: null, sampleRate: null, channels: null, channelsText: '', audioLine: '' };
-  const statsArgs = ['-i', inputPath, '-vn', '-map', '0:a:0', '-af', 'ebur128=peak=true:framelog=verbose,astats=metadata=0:reset=0,silencedetect=noise=-50dB:d=1', '-f', 'null', '-'];
-  const stderr = await runFFmpegCapture(statsArgs, signal, () => {});
-  info = parseInfo(stderr); duration = info.duration;
+  const offset = region?.start ?? 0;
+  const rangeArgs = region ? ['-ss', String(offset), '-t', String(region.end - offset)] : [];
+  const statsArgs = [...rangeArgs, ...audioInputArgs(inputPath), '-vn', '-map', '0:a:0', '-af', 'ebur128=peak=true:framelog=verbose,astats=metadata=0:reset=0,silencedetect=noise=-50dB:d=1', '-f', 'null', '-'];
+  const silence = silenceAccumulator();
+  const stderr = await runFFmpegCapture(statsArgs, signal, undefined, silence.read);
+  const sourceInfo = parseInfo(stderr);
+  const sourceDuration = sourceInfo.duration;
+  if (region && region.end > sourceDuration) throw Object.assign(new Error('Vùng phân tích vượt thời lượng nguồn.'), { status: 400 });
+  const duration = region ? region.end - offset : sourceDuration;
+  const info = { ...sourceInfo, duration };
   if (!duration || !Number.isFinite(duration) || duration <= 0) throw new Error('Không đọc được thời lượng file âm thanh.');
-  const sourceDuration = duration;
   progress(38, 'Đang lấy mẫu các đoạn âm thanh');
   const length = Math.min(SEGMENT_SECONDS, duration);
   const starts = duration <= length + .1 ? [0] : [...new Set([0, Math.max(0, (duration - length) / 2), Math.max(0, duration - length)].map(value => +value.toFixed(2)))];
@@ -274,8 +311,13 @@ export async function analyzeAudio({ inputPath, outputDir, signal, progress = ()
   for (let index = 0; index < starts.length; index++) {
     signal?.throwIfAborted();
     const start = starts[index]; const pcmPath = path.join(outputDir, `segment-${index}.f32`);
-    await runFFmpegCapture(['-ss', String(start), '-t', String(length), '-i', inputPath, '-vn', '-map', '0:a:0', '-ac', '2', '-ar', String(RATE), '-f', 'f32le', '-y', pcmPath], signal);
-    const bytes = await readFile(pcmPath); await rm(pcmPath, { force: true });
+    let bytes;
+    try {
+      await runFFmpegCapture(['-ss', String(offset + start), '-t', String(length), ...audioInputArgs(inputPath), '-vn', '-map', '0:a:0', '-ac', '2', '-ar', String(RATE), '-f', 'f32le', '-y', pcmPath], signal);
+      bytes = await readFile(pcmPath);
+    } finally {
+      await rm(pcmPath, { force: true });
+    }
     const samples = new Float32Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
     const mono = new Float32Array(samples.length / 2);
     for (let sample = 0; sample < mono.length; sample++) mono[sample] = (samples[sample * 2] + samples[sample * 2 + 1]) / 2;
@@ -301,19 +343,41 @@ export async function analyzeAudio({ inputPath, outputDir, signal, progress = ()
   const spectrogramPath = path.join(outputDir, 'spectrogram.png');
   let spectrogram = null;
   try {
-    await runFFmpegCapture(['-t', String(SPECTROGRAM_SECONDS), '-i', inputPath, '-lavfi', 'showspectrumpic=s=1024x384:legend=1:scale=log', '-frames:v', '1', '-y', spectrogramPath], signal);
+    await runFFmpegCapture(['-ss', String(offset), '-t', String(Math.min(duration, SPECTROGRAM_SECONDS)), ...audioInputArgs(inputPath), '-filter_complex', '[0:a:0]aformat=sample_rates=48000:channel_layouts=stereo,showspectrumpic=s=1024x384:legend=1:scale=log[picture]', '-map', '[picture]', '-frames:v', '1', '-y', spectrogramPath], signal);
     const png = await readFile(spectrogramPath);
     spectrogram = `data:image/png;base64,${png.toString('base64')}`;
   } catch (error) { if (signal?.aborted) throw error; }
   finally { await rm(spectrogramPath, { force: true }).catch(() => {}); }
   progress(94, 'Đang tổng hợp báo cáo');
-  const report = buildReport({ info, sourceDuration, overall: parseOverall(stderr), loudness: parseLoudness(stderr), silence: parseSilence(stderr, duration), merged, spectrogram });
+  const report = buildReport({ info, sourceDuration, overall: parseOverall(stderr), loudness: parseLoudness(stderr), silence: silence.summarize(duration), merged, spectrogram });
+  const interval = { start: offset, end: offset + duration };
+  const sampled = { method: 'FFT / PCM', ranges: segments.map(segment => ({
+    start: offset + segment.start,
+    end: Math.min(interval.end, offset + segment.start + segment.samples.length / (2 * RATE))
+  })) };
+  const measured = { ...interval, method: 'FFmpeg ebur128 / astats / silencedetect' };
   report.coverage = {
-    algorithmVersion: 2,
-    fullFile: { start: 0, end: sourceDuration, method: 'FFmpeg ebur128 / astats / silencedetect' },
-    sampled: { method: 'FFT / PCM heuristics', ranges: segments.map(({ start, length }) => ({ start, end: start + length })) },
-    spectrogram: spectrogram ? { start: 0, end: Math.min(sourceDuration, SPECTROGRAM_SECONDS) } : null
+    algorithmVersion: 3,
+    scope: region ? 'region' : 'full-file',
+    ...(region ? { region: measured } : { fullFile: measured }),
+    sampled,
+    spectrogram: spectrogram ? { start: offset, end: offset + Math.min(duration, SPECTROGRAM_SECONDS) } : null
   };
+  const measuredUnits = { peakDb: 'dBFS', truePeakDb: 'dBTP', lufs: 'LUFS', lra: 'LU', rmsDb: 'dBFS',
+    crestDb: 'dB', dcOffset: 'ratio', silenceTotal: 's', silenceLongest: 's' };
+  const estimatedUnits = { noiseFloorDb: 'dBFS', snrDb: 'dB', hfCutoffHz: 'Hz' };
+  const sampledUnits = { clippingPercent: '%', clicksPerMinute: '1/min', hum: 'Hz / dB',
+    stereoBalanceDb: 'dB', analyzedSeconds: 's' };
+  report.provenance = Object.fromEntries(Object.entries(report.metrics).map(([name, value]) => {
+    const full = Object.hasOwn(measuredUnits, name);
+    const classification = value == null ? 'UNKNOWN' : full || name === 'analyzedSeconds' ? 'MEASURED'
+      : Object.hasOwn(estimatedUnits, name) ? 'ESTIMATED' : 'HEURISTIC';
+    return [name, {
+      classification, unit: measuredUnits[name] ?? estimatedUnits[name] ?? sampledUnits[name] ?? 'ratio',
+      algorithmVersion: 3, ...(full ? measured : sampled),
+      ...(full ? {} : { limitation: 'Derived from sampled 48 kHz stereo PCM; may miss events outside the sampled ranges.' })
+    }];
+  }));
   progress(100, 'Đã phân tích xong');
   return report;
 }
@@ -326,7 +390,7 @@ export async function analyzeReference({ inputPaths, outputDir, signal, progress
   for (const [fileIndex, inputPath] of inputPaths.entries()) {
     signal?.throwIfAborted();
     progress(5 + fileIndex / inputPaths.length * 65, `Đang phân tích reference ${fileIndex + 1}/${inputPaths.length}`);
-    const stderr = await runFFmpegCapture(['-i', inputPath, '-t', String(MAX_SECONDS), '-vn', '-map', '0:a:0', '-af', 'ebur128=peak=true:framelog=verbose,astats=metadata=0:reset=0', '-f', 'null', '-'], signal);
+    const stderr = await runFFmpegCapture([...audioInputArgs(inputPath), '-vn', '-map', '0:a:0', '-af', 'ebur128=peak=true:framelog=verbose,astats=metadata=0:reset=0', '-f', 'null', '-'], signal);
     const info = parseInfo(stderr); const loudness = parseLoudness(stderr); const overall = parseOverall(stderr);
     const sourceDuration = Number(info.duration);
     if (!Number.isFinite(sourceDuration) || sourceDuration <= 0) throw new Error('Không đọc được thời lượng file reference.');
@@ -337,7 +401,7 @@ export async function analyzeReference({ inputPaths, outputDir, signal, progress
     for (const [index, start] of starts.entries()) {
       signal?.throwIfAborted();
       const pcmPath = path.join(outputDir, `reference-${fileIndex}-${index}.f32`);
-      await runFFmpegCapture(['-ss', String(start), '-t', String(length), '-i', inputPath, '-vn', '-map', '0:a:0', '-ac', '2', '-ar', String(RATE), '-f', 'f32le', '-y', pcmPath], signal);
+      await runFFmpegCapture(['-ss', String(start), '-t', String(length), ...audioInputArgs(inputPath), '-vn', '-map', '0:a:0', '-ac', '2', '-ar', String(RATE), '-f', 'f32le', '-y', pcmPath], signal);
       const bytes = await readFile(pcmPath); await rm(pcmPath, { force: true });
       const samples = new Float32Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
       const mono = new Float32Array(samples.length / 2);
