@@ -12,4 +12,3 @@
 | TEST-LAMA-010 | Browser 10-source cue album | Import, approval, locks, full WAV and full/late-region MP4, cue position and codec/stream duration checks. Karaoke and short regression. |
 | RC-TRANSITION-01 | Two isolated locked sine sources | Open preview before any album render, play, toggle stereo/mono and A/B, note retrieval per settings and unchanged album revision. |
 | RC-DRAFT-01 | Synthetic take and empty album | Accept unapproved take in draft only, reject stale revisions and prevent draft rendering. |
-

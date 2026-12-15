@@ -9,4 +9,3 @@
 5. Resolve or formally accept the residual ONNX installer advisories after testing the compatible candidate with actual models.
 
 Artistic acceptance remains separately gated by the user. WAV Track 03 is missing in the existing production inventory; do not substitute decoded Opus as a lossless source. Production album is protected from release testing.
-
