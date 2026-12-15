@@ -1,0 +1,76 @@
+npm notice run minh-am-studio@0.4.0-dev test
+npm notice run node --test tests/*.test.mjs
+✔ TEST-LAMA-003: decoded fixtures traverse backend analysis and advisor routes (10829.4801ms)
+ℹ clean-pcm: NO_PROCESSING_REQUIRED; job 9292bbf3-5891-47ee-b5e1-54d7b42cd0c5, report 220e3c6d-1480-4c40-8392-e9c9af34c4ab
+ℹ silence: INSUFFICIENT_EVIDENCE; job 4ee1d5bb-a9af-4ab8-9b3a-ba2ad5c634f2, report cbe8deb9-9792-4201-b314-5166d3a73398
+ℹ stable-tone: TRIAL_RECOMMENDED; job 5d2b0f5e-cd16-4de4-90a3-eccebd380090, report cbcb80ea-462d-4fdb-8337-baa7edc28d56
+ℹ harmonic-content: LISTENING_REVIEW_REQUIRED; job efb18d83-2095-408f-88d2-ca24e3823efe, report 6f49d23a-89e4-40a5-8290-d7697d4c5795
+ℹ quiet-only: INSUFFICIENT_EVIDENCE; job d8302bdc-45e9-4c16-b8cc-97a651379ae2, report 2ad89b91-9c50-4301-9af2-b278fc4f7345
+ℹ dc-offset: PROCESSING_RECOMMENDED; job 1fce8531-3e96-4c81-8274-ec410d7849c8, report 08808271-822e-498d-8ccc-1138a80183c7
+ℹ hard-clip: MANUAL_INTERVENTION_REQUIRED; job 0893eb6f-0fb4-4a95-9754-f0c92aa599b8, report adc5e524-6ec3-4f6b-8b0e-cc7d993bbc2d
+ℹ stereo-imbalance: LISTENING_REVIEW_REQUIRED; job 2f398e5f-03fe-4c57-8f73-7d9bed97dad3, report 4b3889e7-931a-4235-96a3-b8f0179f735d
+ℹ quiet-program: LISTENING_REVIEW_REQUIRED; job a2ec69a8-a25d-4b36-bae0-c104b67c7ae3, report d0d74e74-c5f3-46ae-a0b9-33a883ff83e5
+ℹ headroom: LISTENING_REVIEW_REQUIRED; job 4c4fd0e1-b5dd-4fb4-90e2-75ba8e58573a, report 910ffb5c-b8e6-42b6-ba86-f575083d8cbe
+ℹ bright-mix: LISTENING_REVIEW_REQUIRED; job d4d459ea-b3ce-43a6-a20f-b43f90c51b45, report 3fa81c9a-6083-4e24-a713-93eb2b525341
+ℹ dc-and-balance: PROCESSING_RECOMMENDED; job 03dd45db-1e42-42d6-8c0e-aac0a13b13aa, report 2a7f5814-1c39-49fd-a405-a27a170ef456
+✔ album timeline validates crossfades and computes chapter frames (3.1647ms)
+✔ streams a ten-track 30-minute album with sample-derived chapter times (21525.8062ms)
+✔ renders 1080p album video with reactive audio and chapter titles (579.3079ms)
+✔ mastering measures and renders the entire long mono input without changing its hash (24736.1114ms)
+✔ analysis identifies separate full-file and sampled coverage beyond 600 seconds (2415.597ms)
+✔ mastering preserves stereo and publishes no file on cancellation or silence (822.8727ms)
+✔ mastering encodes each requested format and refuses to replace an existing output (1878.4036ms)
+✔ region report uses source coordinates and excludes signal outside the selected interval (429.5836ms)
+▶ each effect renders a stereo fixture with its registered defaults
+  ✔ gain (171.6602ms)
+  ✔ highpass (180.9734ms)
+  ✔ lowpass (178.699ms)
+  ✔ parametricEq (175.0194ms)
+  ✔ precisionTonalRepair (252.5062ms)
+  ✔ lowShelf (180.2308ms)
+  ✔ highShelf (175.2897ms)
+  ✔ notch (171.4542ms)
+  ✔ dehum (174.8687ms)
+  ✔ declick (206.1069ms)
+  ✔ deesser (159.4968ms)
+  ✔ compressor (164.7364ms)
+  ✔ limiter (169.699ms)
+  ✔ stereoBalance (246.58ms)
+  ✔ stereoWidth (233.4763ms)
+  ✔ denoise (182.5982ms)
+  ✔ deharsh (165.8204ms)
+  ✔ matchEq (391.7538ms)
+  ✔ loudnorm (438.4539ms)
+✔ each effect renders a stereo fixture with its registered defaults (4420.5114ms)
+✔ invalid parameters and unsupported schema versions fail validation (0.4858ms)
+✔ de-hum attenuates mains hum while retaining the fixture tone (415.2055ms)
+✔ regional gain preserves the dry samples and duration outside a tapered edit (458.1979ms)
+✔ stdio tools use the running audio service and enforce scope, approval and revisions (8855.3094ms)
+✔ workspace path validation rejects traversal and Windows directory junctions (8.268ms)
+✔ precision EQ preserves the normal EQ bound and models stable Q=200 across rates (13.7324ms)
+✔ bounded tonal scan reaches the end and leaves harmonic origin unknown (536.6498ms)
+✔ silence, broadband noise and a drifting tone produce no persistent component (602.5585ms)
+✔ precision region keeps the dry exterior and the difference monitor preserves frame count (915.6456ms)
+✔ TEST-LAMA-004: order, bypass, cancellation and immutable source (981.5857ms)
+✔ draft roster stays separate from version locks and guards rendering (57.194ms)
+✔ TEST-LAMA-006/007/008: locked clean dynamics and separately measured Radio Edition (3212.2568ms)
+ℹ {"targetLufs":-16,"truePeak":-1.5,"steps":[{"type":"highpass","schemaVersion":1,"enabled":true,"frequency":30,"q":1}],"qc":{"sampleRate":48000,"effectiveTargetLufs":-16,"deviation":{"lufs":-0.019999999999999574,"truePeak":-10.88},"withinTarget":true,"filename":"radio.flac","targetLufs":-16,"truePeak":-1.5,"normalization":"linear","before":{"lufs":-24.12,"truePeak":-20.5,"lra":5},"after":{"lufs":-16.02,"truePeak":-12.38,"lra":5}},"independentCheck":{"withinTarget":false,"lufs":-15.4,"truePeakDb":-12.4},"approvalState":"audition","validation":"TECHNICAL_BLOCK"}
+✔ media cleanup protects every asset role retained by a project backup (89.9591ms)
+✔ unreadable project backup blocks media deletion (35.5315ms)
+✔ shorts remain video after restart and survive audio-only cleanup (24.1979ms)
+✔ running short is preserved by video cleanup (6.0521ms)
+✔ source metadata recovers latest saved revision and preserves damaged metadata (54.0798ms)
+✔ source without a valid recovery snapshot stays visible as a warning (37.6773ms)
+✔ source recovery snapshot does not resurrect a deleted take (37.0422ms)
+✔ recovery snapshot checksum detects modified metadata (22.7531ms)
+✔ zero denoise produces unchanged PCM samples instead of failing FFmpeg (370.1516ms)
+✔ very small nonzero denoise strength uses a supported filter parameter (0.6117ms)
+✔ source repair reduces targeted frequencies and leaves a zero-strength version unchanged (878.0067ms)
+ℹ tests 52
+ℹ suites 0
+ℹ pass 52
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 30447.2337

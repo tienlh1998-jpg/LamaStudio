@@ -1,0 +1,29 @@
+[in#0/f32le @ 0000017aaaf10b80] Estimating duration from bitrate, this may be inaccurate
+[aist#0:0/pcm_f32le @ 0000017aaafa4800] Guessed Channel Layout: stereo
+Input #0, f32le, from 'D:\OLD\LamaStudio\exports\rc-qa\followup-radio-final\decoded-10.f32':
+  Duration: 00:00:10.00, bitrate: 3072 kb/s
+  Stream #0:0: Audio: pcm_f32le, 48000 Hz, stereo, flt, 3072 kb/s
+Stream mapping:
+  Stream #0:0 -> #0:0 (pcm_f32le (native) -> pcm_s16le (native))
+Press [q] to stop, [?] for help
+Output #0, null, to 'pipe:':
+  Metadata:
+    encoder         : Lavf63.1.102
+  Stream #0:0: Audio: pcm_s16le, 192000 Hz, stereo, s16, 6144 kb/s
+    Metadata:
+      encoder         : Lavc63.1.102 pcm_s16le
+[Parsed_loudnorm_0 @ 0000017aacd72ec0]
+{
+	"input_i" : "-16.02",
+	"input_tp" : "-12.38",
+	"input_lra" : "5.00",
+	"input_thresh" : "-26.02",
+	"output_i" : "-17.47",
+	"output_tp" : "-14.74",
+	"output_lra" : "3.80",
+	"output_thresh" : "-27.47",
+	"normalization_type" : "dynamic",
+	"target_offset" : "1.47"
+}
+[out#0/null @ 0000017aaafb6800] video:0KiB audio:7500KiB subtitle:0KiB other streams:0KiB global headers:0KiB muxing overhead: unknown
+size=N/A time=00:00:10.00 bitrate=N/A speed=40.7x elapsed=0:00:00.24
