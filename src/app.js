@@ -1,3 +1,4 @@
+import { modelCapability } from './model-capability.js';
 import { renderAlbums } from './albums.js';
 import { createProject, demoProject, loadProjects, saveProjects, saveDraft, cacheRecoveryNotice, validateProject, makeId, fonts, normalizeVisualizer, lyricAnimations, overlayAnimations, backgroundAnimations, normalizeOverlay, normalizeBackgroundSlides, backgroundSlideTimeline } from './store.js';
 import { AudioEngine, getDemoAudio, drawVisualizer } from './audio-engine.js';
@@ -30,8 +31,6 @@ const lyricTemplates = [
 ];
 const backgroundAnimationLabels = { none: 'Tĩnh · không chạy', kenburnsIn: 'Ken Burns · zoom vào', kenburnsOut: 'Ken Burns · zoom ra', panLeft: 'Trượt sang trái', panRight: 'Trượt sang phải', panUp: 'Trượt lên', float: 'Trôi nhẹ', drift: 'Drift chậm' };
 let projects = loadProjects();
-let computeProviders = ['auto', 'cpu'];
-let separationModelInstalled = false;
 let page = 'home';
 let currentSourceId = '';
 let project;
@@ -190,32 +189,39 @@ function catalogContent() {
       ['denoise', 'Lọc nhiễu', 'Giảm tiếng nền bằng bộ lọc phổ FFmpeg.', 'Không cần tải model', 'wave'],
       ['join', 'Nối nhạc', 'Ghép 2–8 file hoặc nối chéo bằng crossfade.', 'Không cần tải model', 'plus']
     ]],
-    ['TÁCH STEM', 'Tách vocal, beat hoặc 4 stem bằng model local.', [
+    ['TÁCH STEM', 'Tính năng ONNX tùy chọn.', [
       ['vocals', 'Tách vocal', 'Giữ lại giọng hát, xuất WAV stereo.', 'Model ONNX · chạy local', 'music'],
       ['beat', 'Tách beat', 'Tạo bản nhạc nền từ drums, bass và nhạc cụ.', 'Model ONNX · chạy local', 'wave'],
       ['stems', 'Tách stems', 'Tách drums, bass, nhạc cụ và vocal thành 4 track.', 'Model ONNX · chạy local', 'layers']
     ]],
-    ['LYRIC & VIDEO', 'Căn lời và cắt short từ video đã xuất.', [
+    ['LYRIC & VIDEO', 'Cắt short từ video đã xuất. Căn lời tự động dùng ONNX tùy chọn.', [
       ['align', 'Căn thời gian lời', 'Đưa lời một bài nhạc vào bộ căn Omni CTC.', 'Omni CTC · chạy local', 'sparkle'],
       ['short', 'Cắt short', 'Chọn 1–2 đoạn từ video MP4, crop 9:16 hoặc 1:1.', 'Video local · FFmpeg', 'play']
     ]]
   ];
-  const toolCard = ([key, name, description, status, glyph]) => `<button class="tool-card" ${key === 'short' ? 'data-action="shorts"' : `data-tool="${key}"`}><span class="quick-icon mint">${icon(glyph)}</span><h3>${name}</h3><p>${description}</p><span class="chip" data-tool-status="${key}">${status}</span></button>`;
+  const toolCard = ([key, name, description, status, glyph]) => `<button class="tool-card" ${modelTool(key) ? 'disabled' : ''} ${key === 'short' ? 'data-action="shorts"' : `data-tool="${key}"`}><span class="quick-icon mint">${icon(glyph)}</span><h3>${name}</h3><p>${description}</p><span class="chip" data-tool-status="${key}">${modelTool(key) ? 'Đang kiểm tra ONNX…' : status}</span></button>`;
   const toolsHtml = groups.map(([title, note, items]) => `<section class="catalog-section"><div class="section-heading"><div><h2>${title}</h2><p>${note}</p></div></div><div class="catalog-grid">${items.map(toolCard).join('')}</div></section>`).join('');
-  app.innerHTML = `${sidebar()}<main class="dashboard"><header class="page-header"><div class="breadcrumb">Workspace <span>/</span> ${templates ? 'Kho giao diện' : 'Công cụ'}</div><span class="chip">${templates ? `${lyricTemplates.length} phong cách khởi đầu` : 'Xử lý local · không tải âm thanh lên mạng'}</span></header><div class="catalog-heading"><div class="eyebrow">${templates ? 'FIND YOUR MOOD' : 'CREATIVE TOOLBOX'}</div><h1>${templates ? 'Một bản nhạc.<br>Nhiều sắc thái.' : 'Một workspace.<br>Đủ việc để làm.'}</h1><p class="muted">${templates ? 'Chọn phong cách để mở dự án mẫu và tùy chỉnh.' : 'Kiểm tra, xử lý, tách stem, căn lời và cắt short — tất cả trên máy này.'}</p></div>${templates ? `<div class="catalog-grid template-grid">${lyricTemplates.map(({ key, name, description }) => `<button class="template-card" data-template="${key}"><div class="template-art ${key}"><div class="cover-orb"></div><span>${name}</span></div><h3>${name} ${icon('arrow')}</h3><p>${description}</p></button>`).join('')}</div>` : `<div class="catalog-sections">${toolsHtml}</div>`}</main>`;
+  app.innerHTML = `${sidebar()}<main class="dashboard"><header class="page-header"><div class="breadcrumb">Workspace <span>/</span> ${templates ? 'Kho giao diện' : 'Công cụ'}</div><span class="chip">${templates ? `${lyricTemplates.length} phong cách khởi đầu` : 'Xử lý local · không tải âm thanh lên mạng'}</span></header><div class="catalog-heading"><div class="eyebrow">${templates ? 'FIND YOUR MOOD' : 'CREATIVE TOOLBOX'}</div><h1>${templates ? 'Một bản nhạc.<br>Nhiều sắc thái.' : 'Một workspace.<br>Đủ việc để làm.'}</h1><p class="muted">${templates ? 'Chọn phong cách để mở dự án mẫu và tùy chỉnh.' : 'Kiểm tra, xử lý âm thanh và cắt short trên máy này.'}</p></div>${templates ? `<div class="catalog-grid template-grid">${lyricTemplates.map(({ key, name, description }) => `<button class="template-card" data-template="${key}"><div class="template-art ${key}"><div class="cover-orb"></div><span>${name}</span></div><h3>${name} ${icon('arrow')}</h3><p>${description}</p></button>`).join('')}</div>` : `<div class="catalog-sections">${toolsHtml}</div>`}</main>`;
 }
+
+const modelTool = tool => tool === 'align' ? 'model' : ['vocals', 'beat', 'stems'].includes(tool) ? 'separationModel' : null;
+const readModelHealth = () => api('/api/health').catch(() => null);
 
 function catalog() {
   catalogContent(); mountLibraryChrome();
-  if (page === 'tools') api('/api/health').then(health => {
-    if (page !== 'tools') return;
-    for (const card of document.querySelectorAll('[data-tool-status]')) {
-      const tool = card.dataset.toolStatus;
-      if (['vocals', 'beat', 'stems'].includes(tool)) card.textContent = health.separationModel ? 'Model ONNX · sẵn sàng' : 'Cần cài model ~166 MB';
+  if (page !== 'tools') return;
+  const root = app.querySelector('main');
+  readModelHealth().then(health => {
+    if (!root.isConnected || page !== 'tools') return;
+    for (const status of root.querySelectorAll('[data-tool-status]')) {
+      const key = modelTool(status.dataset.toolStatus);
+      if (!key) continue;
+      const capability = modelCapability(health, key);
+      status.textContent = capability.message;
+      status.closest('button').disabled = !capability.ready;
     }
-  }).then(health => { computeProviders = health.providers || ['auto', 'cpu']; separationModelInstalled = Boolean(health.separationModel); }).catch(() => {});
+  });
 }
-
 const audioToolNames = { analyze: 'Kiểm tra chất lượng', vocals: 'Tách vocal', beat: 'Tách beat', denoise: 'Lọc nhiễu', stems: 'Tách stems', join: 'Nối nhạc' };
 
 function openAlignmentFromTools() {
@@ -226,7 +232,7 @@ function openAlignmentFromTools() {
     const selected = projects.find(item => item.id === dialog.querySelector('#align-project').value);
     if (!selected) return;
     dialog.close(); openProject(selected);
-    setTimeout(() => document.querySelector('[data-action="align"]')?.click(), 0);
+    if (project === selected) alignmentDialog();
   };
 }
 
@@ -305,19 +311,20 @@ function wireMasterPanel(root, file) {
 }
 
 async function audioToolDialog(tool) {
+  const key = modelTool(tool);
+  const health = key ? await readModelHealth() : null;
+  if (key) {
+    const capability = modelCapability(health, key);
+    if (!capability.ready) { toast(capability.message); return; }
+  }
   if (tool === 'align') { openAlignmentFromTools(); return; }
   const join = tool === 'join';
   const denoise = tool === 'denoise';
   const analyze = tool === 'analyze';
   const model = ['vocals', 'beat', 'stems'].includes(tool);
-  if (model) {
-    try { const health = await api('/api/health'); computeProviders = health.providers || computeProviders; separationModelInstalled = Boolean(health.separationModel); }
-    catch { separationModelInstalled = false; }
-  }
-  const modelMissing = model && !separationModelInstalled;
   const input = `<label class="control-label">${analyze ? 'File nhạc cần kiểm tra' : join ? 'File nhạc (2–8 file, theo thứ tự)' : 'File nhạc'}<input type="file" id="tool-files" accept="audio/*" ${join ? 'multiple required' : 'required'}></label>`;
-  const options = analyze ? `<div class="form-notice">${icon('sparkle')} Phân tích DSP tham khảo: peak/true peak, LUFS/LRA, nhiễu nền/SNR, hiss tần cao, dải tần, hum, clipping, click, silence, stereo/phase và spectrogram. Sau khi phân tích có thể chuẩn hóa loudness/true peak ngay trong báo cáo. Không cần model; không gửi file lên mạng.</div>` : denoise ? `<label class="control-label">Mức giảm nhiễu <span id="tool-strength-label">50%</span><input id="tool-strength" type="range" min="0" max="100" step="5" value="50"><small class="muted">Theo dõi nền và làm mượt giảm phổ để hạn chế tiếng lách tách. Nghe A/B bản gốc với bản lọc; mức cao có thể làm mỏng cymbal và nhạc cụ.</small></label>` : join ? `<label class="control-label">Crossfade (giây)<input id="tool-crossfade" type="number" min="0" max="5" step="0.1" value="0"><small class="muted">0 giây nối liền; tối đa 5 giây chồng lấn giữa các bản.</small></label>` : model ? `<label class="control-label">Bộ xử lý<select id="tool-provider">${computeProviders.map(provider => `<option value="${provider}">${provider === 'auto' ? 'Tự động · ưu tiên GPU rồi thử CPU' : provider === 'dml' ? 'GPU DirectML' : 'CPU'}</option>`).join('')}</select></label><p class="muted small-text">Model chạy trên máy này. Bài dài có thể cần nhiều RAM; kết quả là bản tách bằng AI và có thể còn lọt âm giữa các track.</p>${modelMissing ? '<div class="form-notice">Cài model (166 MB) từ Hugging Face bằng lệnh <code>npm run setup:separation-model</code>. File được xác thực SHA-256 và chỉ lưu trong thư mục models.</div>' : ''}` : '';
-  const dialog = modal(`<header><div><div class="eyebrow">MINH ÂM STUDIO · ÂM THANH</div><h2>${audioToolNames[tool]}</h2></div><button class="icon-button" data-close aria-label="Đóng">${icon('close')}</button></header><form id="audio-tool-form">${input}${options}<div class="tool-result" aria-live="polite"></div><footer><button class="button quiet" type="button" data-close>Đóng</button><button class="button primary" type="submit" id="run-audio-tool" ${modelMissing ? 'disabled' : ''}>${modelMissing ? 'Cài model để dùng' : analyze ? 'Phân tích file' : 'Bắt đầu xử lý'}</button></footer></form>`);
+  const options = analyze ? `<div class="form-notice">${icon('sparkle')} Phân tích DSP tham khảo: peak/true peak, LUFS/LRA, nhiễu nền/SNR, hiss tần cao, dải tần, hum, clipping, click, silence, stereo/phase và spectrogram. Sau khi phân tích có thể chuẩn hóa loudness/true peak ngay trong báo cáo. Không cần model; không gửi file lên mạng.</div>` : denoise ? `<label class="control-label">Mức giảm nhiễu <span id="tool-strength-label">50%</span><input id="tool-strength" type="range" min="0" max="100" step="5" value="50"><small class="muted">Theo dõi nền và làm mượt giảm phổ để hạn chế tiếng lách tách. Nghe A/B bản gốc với bản lọc; mức cao có thể làm mỏng cymbal và nhạc cụ.</small></label>` : join ? `<label class="control-label">Crossfade (giây)<input id="tool-crossfade" type="number" min="0" max="5" step="0.1" value="0"><small class="muted">0 giây nối liền; tối đa 5 giây chồng lấn giữa các bản.</small></label>` : model ? `<label class="control-label">Bộ xử lý<select id="tool-provider">${health.providers.map(provider => `<option value="${provider}">${provider === 'auto' ? 'Tự động · ưu tiên GPU rồi thử CPU' : provider === 'dml' ? 'GPU DirectML' : 'CPU'}</option>`).join('')}</select></label><p class="muted small-text">Model chạy trên máy này. Bài dài có thể cần nhiều RAM; kết quả là bản tách bằng AI và có thể còn lọt âm giữa các track.</p><p class="muted small-text">Tính năng ONNX tùy chọn chưa nghiệm thu.</p>` : '';
+  const dialog = modal(`<header><div><div class="eyebrow">MINH ÂM STUDIO · ÂM THANH</div><h2>${audioToolNames[tool]}</h2></div><button class="icon-button" data-close aria-label="Đóng">${icon('close')}</button></header><form id="audio-tool-form">${input}${options}<div class="tool-result" aria-live="polite"></div><footer><button class="button quiet" type="button" data-close>Đóng</button><button class="button primary" type="submit" id="run-audio-tool">${analyze ? 'Phân tích file' : 'Bắt đầu xử lý'}</button></footer></form>`);
   const previewUrls = [];
   dialog.addEventListener('close', () => previewUrls.forEach(url => URL.revokeObjectURL(url)));
   dialog.querySelector('#tool-strength')?.addEventListener('input', event => { dialog.querySelector('#tool-strength-label').textContent = `${event.target.value}%`; });
@@ -325,6 +332,10 @@ async function audioToolDialog(tool) {
     event.preventDefault();
     const button = dialog.querySelector('#run-audio-tool'); const files = [...dialog.querySelector('#tool-files').files];
     if (!files.length || (join && (files.length < 2 || files.length > 8))) { toast(join ? 'Chọn từ 2 đến 8 file nhạc.' : 'Chọn một file nhạc.'); return; }
+    if (model) {
+      const capability = modelCapability(await readModelHealth(), key);
+      if (!capability.ready) { button.disabled = true; toast(capability.message); return; }
+    }
     const oldLabel = button.textContent; const uploaded = []; button.disabled = true; button.textContent = 'Đang đưa file vào kho local…';
     try {
       for (const file of files) uploaded.push(await uploadMedia(file, { temporary: true }));
@@ -441,9 +452,19 @@ function mountEditorControls() {
   updateHistoryButtons();
   const state = diskLibrary.state(project.id); updateDiskStatus(project.id, state?.dirty ? 'Đã giữ bản trình duyệt · chờ ghi ổ đĩa' : state?.revision ? 'Đã lưu trên ổ đĩa' : 'Chưa ghi vào kho trên ổ đĩa', state?.dirty || !state?.revision ? 'pending' : 'saved');
   document.querySelector('.prototype-chip').textContent = 'LOCAL ENGINE · v0.3';
-  document.querySelector('.header-spacer').insertAdjacentHTML('afterend', `<button class="button quiet" data-action="align">${icon('sparkle')} Căn lời AI</button>`);
-  document.querySelector('.engine-note strong').textContent = project.alignment ? 'Đã căn bằng Omni 300M' : 'Omni 300M · chạy local';
-  document.querySelector('.engine-note p').textContent = project.alignment ? `${project.alignment.reviewCount} từ cần nghe kiểm tra. Có thể sửa thời gian từng từ.` : 'Thêm nhạc và lời, rồi chọn Căn lời AI. File vocal sạch thường dễ căn hơn.';
+  document.querySelector('.header-spacer').insertAdjacentHTML('afterend', `<button class="button quiet" data-action="align" disabled>${icon('sparkle')} Căn lời AI</button>`);
+  const alignButton = document.querySelector('[data-action="align"]');
+  const engineTitle = document.querySelector('.engine-note strong');
+  const engineNote = document.querySelector('.engine-note p');
+  engineTitle.textContent = project.alignment ? 'Đã căn bằng Omni 300M' : 'Timing thủ công';
+  readModelHealth().then(health => {
+    if (!alignButton.isConnected) return;
+    const capability = modelCapability(health, 'model');
+    alignButton.disabled = !capability.ready;
+    alignButton.title = capability.message;
+    engineNote.textContent += ' ' + capability.message;
+  });
+  document.querySelector('.engine-note p').textContent = project.alignment ? `${project.alignment.reviewCount} từ cần nghe kiểm tra. Có thể sửa thời gian từng từ.` : 'Chọn câu hoặc từ để sửa thời gian thủ công.';
   document.querySelector('.lyrics-status').textContent = project.alignment ? `${project.alignment.engine} · ${project.alignment.reviewCount} từ cần kiểm tra` : 'Timing thủ công / minh họa · chưa qua AI';
   document.querySelector('.lyrics-footer').textContent = 'Nhạc và ảnh đã tải sẽ lưu trong kho local của Minh Âm Studio. Chọn từng câu để sửa thời gian từng từ.';
   document.querySelector('.lyrics-status').insertAdjacentHTML('afterend', '<div class="sentence-actions"><button class="button quiet small" data-action="split-sentence">Tách câu</button><button class="button quiet small" data-action="merge-sentence">Gộp câu sau</button></div>');
@@ -878,7 +899,8 @@ async function alignmentDialog() {
   try {
     if (sourceIsDemo) throw new Error('Bản mẫu dùng instrumental không có giọng hát. Hãy chọn bài hát của bạn trước khi căn lời AI.');
     const health = await api('/api/health');
-    if (!health.model) throw new Error('Chưa có model Omni. Chạy node tools/setup-model.mjs rồi thử lại.');
+    const capability = modelCapability(health, 'model');
+    if (!capability.ready) throw new Error(capability.message);
     if (!project.lines.some(line => line.text.trim())) throw new Error('Hãy thêm lời bài hát trước khi căn.');
     const dialog = modal(`<header><div><div class="eyebrow">OMNI 300M · LOCAL CPU</div><h2>Căn thời gian từng từ</h2></div><button class="icon-button" data-close aria-label="Đóng">${icon('close')}</button></header><p class="muted">Lời phải đúng với bài hát và theo thứ tự xuất hiện. Kết quả sẽ thay timing hiện tại; các từ model khớp yếu được đánh dấu để bạn nghe lại.</p><label class="control-label">Vocal riêng để căn (không bắt buộc)<input id="alignment-vocal" type="file" accept="audio/*"></label><p class="muted small-text">Nếu có vocal đã tách, chọn file bắt đầu cùng thời điểm với nhạc gốc. Không chọn thì model dùng file nhạc đang nghe. Bản hiện tại chưa tự tách vocal.</p><div class="form-notice">${icon('clock')} Chạy bằng CPU; bài dài có thể cần vài phút. Không gửi âm thanh lên dịch vụ AI.</div><footer><button class="button quiet" id="backup-before-align">Lưu bản timing hiện tại</button><button class="button primary" id="run-align">Bắt đầu căn lời</button></footer>`);
     dialog.querySelector('.eyebrow').textContent = 'OMNI 300M · LOCAL AI';
@@ -900,6 +922,8 @@ async function alignmentDialog() {
     dialog.querySelector('#run-align').onclick = async event => {
       const button = event.currentTarget; button.disabled = true; button.textContent = 'Đang chuẩn bị media…';
       try {
+        const capability = modelCapability(await readModelHealth(), 'model');
+        if (!capability.ready) throw new Error(capability.message);
         await ensureMedia(); let vocalAsset = project.alignmentVocalAsset || undefined;
         const file = dialog.querySelector('#alignment-vocal').files[0]; if (file) vocalAsset = (await uploadMedia(file)).id;
         const owner = project; const provider = picker.value;
@@ -1368,11 +1392,11 @@ async function refreshStoragePanel(dialog) {
 async function machineSettingsDialog() {
   try {
     const [settings, health] = await Promise.all([api('/api/settings'), api('/api/health')]);
-    const dialog = modal(`<header><div><div class="eyebrow">CẤU HÌNH RIÊNG MÁY NÀY</div><h2>Thiết lập lưu trữ</h2></div><button class="icon-button" data-close aria-label="Đóng">${icon('close')}</button></header><label class="control-label">Bộ xử lý AI mặc định<select id="machine-compute">${[['auto', 'Tự động · ưu tiên GPU'], ['dml', 'GPU · DirectML'], ['cpu', 'CPU']].filter(([provider]) => health.providers.includes(provider)).map(([provider, name]) => `<option value="${provider}" ${settings.computeProvider === provider ? 'selected' : ''}>${name}</option>`).join('')}</select></label><label class="control-label">Số bản dự phòng cho mỗi dự án<select id="machine-backups">${[5, 10, 20, 50].map(count => `<option value="${count}" ${settings.backupLimit === count ? 'selected' : ''}>${count} bản</option>`).join('')}</select></label><div class="storage-panel" id="storage-panel"><div class="eyebrow">DUNG LƯỢNG & DỌN DẸP</div><p class="muted small-text">Đang tính dung lượng…</p></div><div class="form-notice">${icon('folder')} Nội dung dự án nằm trong data/projects, media trong data/media, nguồn nhạc trong data/sources. Cấu hình này nằm riêng trong machine/settings.json, không được đưa vào gói chuyển máy.</div><p class="muted small-text">Bản hiện tại ghi ổ đĩa sau mỗi đợt chỉnh sửa; bản cũ được giữ khoảng 15 giây/lần và khi lưu thủ công hoặc khôi phục. Chưa bật đồng bộ OneDrive tự động.</p><footer><button class="button primary" id="save-machine-settings">Lưu cấu hình máy</button></footer>`);
+    const dialog = modal(`<header><div><div class="eyebrow">CẤU HÌNH RIÊNG MÁY NÀY</div><h2>Thiết lập lưu trữ</h2></div><button class="icon-button" data-close aria-label="Đóng">${icon('close')}</button></header><label class="control-label">Bộ xử lý AI mặc định<select id="machine-compute" ${health.providers.length ? '' : 'disabled'}>${[['auto', 'Tự động · ưu tiên GPU'], ['dml', 'GPU · DirectML'], ['cpu', 'CPU']].filter(([provider]) => health.providers.includes(provider)).map(([provider, name]) => `<option value="${provider}" ${settings.computeProvider === provider ? 'selected' : ''}>${name}</option>`).join('')}</select><small>${escape(modelCapability(health, 'model').message)}</small></label><label class="control-label">Số bản dự phòng cho mỗi dự án<select id="machine-backups">${[5, 10, 20, 50].map(count => `<option value="${count}" ${settings.backupLimit === count ? 'selected' : ''}>${count} bản</option>`).join('')}</select></label><div class="storage-panel" id="storage-panel"><div class="eyebrow">DUNG LƯỢNG & DỌN DẸP</div><p class="muted small-text">Đang tính dung lượng…</p></div><div class="form-notice">${icon('folder')} Nội dung dự án nằm trong data/projects, media trong data/media, nguồn nhạc trong data/sources. Cấu hình này nằm riêng trong machine/settings.json, không được đưa vào gói chuyển máy.</div><p class="muted small-text">Bản hiện tại ghi ổ đĩa sau mỗi đợt chỉnh sửa; bản cũ được giữ khoảng 15 giây/lần và khi lưu thủ công hoặc khôi phục. Chưa bật đồng bộ OneDrive tự động.</p><footer><button class="button primary" id="save-machine-settings">Lưu cấu hình máy</button></footer>`);
     refreshStoragePanel(dialog);
     dialog.querySelector('#save-machine-settings').onclick = async event => {
       const button = event.currentTarget; button.disabled = true;
-      try { const value = await api('/api/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ computeProvider: dialog.querySelector('#machine-compute').value, backupLimit: Number(dialog.querySelector('#machine-backups').value) }) }); try { localStorage.setItem('luma-compute-provider', value.computeProvider); } catch {} dialog.close(); toast('Đã lưu cấu hình riêng cho máy này.'); }
+      try { const value = await api('/api/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ computeProvider: dialog.querySelector('#machine-compute').value || settings.computeProvider, backupLimit: Number(dialog.querySelector('#machine-backups').value) }) }); try { localStorage.setItem('luma-compute-provider', value.computeProvider); } catch {} dialog.close(); toast('Đã lưu cấu hình riêng cho máy này.'); }
       catch (error) { button.disabled = false; toast(error.message); }
     };
   } catch (error) { toast(error.message); }

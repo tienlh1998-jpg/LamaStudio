@@ -47,6 +47,11 @@ const sourcesRoot = path.join(dataRoot, 'sources');
 const referencesRoot = path.join(dataRoot, 'references');
 const packageCache = new Map();
 const modelRoot = path.join(root, 'models', 'omni-300m');
+async function alignmentModelAvailable() {
+  const [weights, model, tokenizer] = await Promise.all(['fp16/model.onnx.data', 'fp16/model.onnx', 'tokenizer.model']
+    .map(file => stat(path.join(modelRoot, file)).catch(() => null)));
+  return Boolean(weights?.isFile() && weights.size > 600000000 && model?.isFile() && tokenizer?.isFile());
+}
 const jobs = new Map();
 const approvalRequests = {
   async get(sourceId, versionId) {
@@ -225,7 +230,14 @@ async function startJob(type, payload, origin) {
   if (project.duration > 600 || project.duration < .1) throw new Error('Bản hiện tại hỗ trợ nhạc dài từ 0,1 giây đến 10 phút.');
   if (project.lines.reduce((sum, line) => sum + line.text.length, 0) > 20000) throw new Error('Lời quá dài cho một lượt xử lý.');
   const provider = payload.provider || 'auto';
-  if (type === 'align' && !availableProviders().includes(provider)) throw new Error('Bộ xử lý không khả dụng. Hãy chọn CPU hoặc Tự động.');
+  if (type === 'align') {
+    const providers = availableProviders();
+    if (!providers.length) throw Object.assign(new Error('ONNX đang tắt hoặc runtime không khả dụng. Cài model riêng không bật được runtime.'), { status: 503 });
+    if (!(await alignmentModelAvailable())) {
+      throw Object.assign(new Error('ONNX đã bật nhưng thiếu model Omni hoặc tokenizer.'), { status: 503 });
+    }
+    if (!providers.includes(provider)) throw new Error('Bộ xử lý được chọn không khả dụng trên máy này.');
+  }
   const main = project.audioAsset ? await media(project.audioAsset) : null;
   const videoAudio = project.backgroundAudioAsset ? await media(project.backgroundAudioAsset) : null;
   const alignSource = type === 'align' ? (payload.vocalAsset ? await media(payload.vocalAsset) : main || videoAudio) : null;
@@ -310,7 +322,7 @@ async function startAudioTool(payload) {
   if (sources.some(source => !source.type.startsWith('audio/'))) throw new Error('Chỉ nhận file âm thanh.');
   const modelPath = path.join(root, 'models', 'htdemucs-onnx', 'htdemucs_fp16weights.onnx');
   if (['vocals', 'beat', 'stems'].includes(tool)) {
-    if (!availableProviders().length) throw Object.assign(new Error('Optional ONNX runtime unavailable.'), { status: 503 });
+    if (!availableProviders().length) throw Object.assign(new Error('ONNX đang tắt hoặc runtime không khả dụng. Cài model riêng không bật được runtime.'), { status: 503 });
     const modelInfo = await stat(modelPath).catch(() => null);
     if (!modelInfo || modelInfo.size < 150 * 1024 * 1024) throw new Error('Chưa cài model tách nhạc. Chạy `npm run setup:separation-model` một lần rồi thử lại.');
     if (!['auto', 'cpu', 'dml'].includes(payload.provider || 'auto')) throw new Error('Bộ xử lý không hợp lệ.');
@@ -820,7 +832,7 @@ async function startSourceSection(sourceId, payload) {
 }
 
 async function startSourceVocalQc(sourceId, payload) {
-  if (!availableProviders().length) throw Object.assign(new Error('Optional ONNX runtime unavailable.'), { status: 503 });
+  if (!availableProviders().length) throw Object.assign(new Error('ONNX đang tắt hoặc runtime không khả dụng. Cài model riêng không bật được runtime.'), { status: 503 });
   const source = await sourceStore.read(sourceId); if (!source) throw Object.assign(new Error('Không tìm thấy Nguồn nhạc.'), { status: 404 });
   const targetType = payload.targetType === 'version' ? 'version' : 'take'; const target = targetType === 'take' ? source.takes.find(item => item.id === payload.targetId) : source.versions.find(item => item.id === payload.targetId);
   if (!target) throw new Error('Không tìm thấy take/version để QC vocal.');
@@ -891,15 +903,15 @@ export async function handleApi(request, response, url) {
     }
     await mkdir(mediaRoot, { recursive: true });
     if (request.method === 'GET' && url.pathname === '/api/health') {
-      let model = false; let browser = false; let separationModel = false;
-      try { model = (await stat(path.join(modelRoot, 'fp16', 'model.onnx.data'))).size > 600000000; } catch {}
+      let browser = false; let separationModel = false;
       try { separationModel = (await stat(path.join(root, 'models', 'htdemucs-onnx', 'htdemucs_fp16weights.onnx'))).size > 150 * 1024 * 1024; } catch {}
       try { await browserPath(); browser = true; } catch {}
       const settings = await projectStore.settings();
       const providers = availableProviders();
       json(response, 200, { ok: true, version: packageMetadata.version, projectStorage: true,
-        model: model && providers.length > 0, separationModel: separationModel && providers.length > 0,
-        optionalOnnx: providers.length ? 'NOT_VERIFIED' : 'DISABLED', browser, ffmpeg: (await ffmpegCapabilities()).available,
+        model: providers.length > 0 && await alignmentModelAvailable(), separationModel: separationModel && providers.length > 0,
+        optionalOnnx: providers.length ? 'NOT_VERIFIED' : process.env.LUMA_ENABLE_ONNX === '1' ? 'UNAVAILABLE' : 'DISABLED',
+        browser, ffmpeg: (await ffmpegCapabilities()).available,
         engine: 'Omni CTC 300M v2', providers, defaultProvider: providers.includes(settings.computeProvider) ? settings.computeProvider : 'auto',
         activeJob: activeJob ? describe(jobs.get(activeJob)) : null });
     } else if (request.method === 'GET' && url.pathname === '/api/albums') {

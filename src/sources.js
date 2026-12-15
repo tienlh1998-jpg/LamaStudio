@@ -1,3 +1,4 @@
+import { modelCapability } from './model-capability.js';
 import { effectLabel, effectPresetKey, showEffectChain } from './effect-chain.js';
 import { api, uploadMedia, performJob } from './workflow.js';
 import { icon, escape, time, storageSize } from './ui-format.js';
@@ -137,6 +138,9 @@ export async function openSourceSet(id, ctx) {
   try { source = await api(`/api/sources/${id}`); }
   catch (error) { if (!ctx.isSourceView('source', id)) return; ctx.app.innerHTML = shell(ctx.sidebar, `<div class="sources-empty"><h2>Không mở được bộ take</h2><p>${escape(error.message)}</p><button class="button quiet" id="source-back-error">Quay lại</button></div>`); ctx.app.querySelector('#source-back-error').onclick = () => ctx.navigate('sources'); return; }
   if (!ctx.isSourceView('source', id)) return;
+  const health = await api('/api/health').catch(() => null);
+  if (!ctx.isSourceView('source', id)) return;
+  const vocalCapability = modelCapability(health, 'separationModel');
   const state = { vocalQc: null, vocalQcLoading: false, sectionResult: null, sectionLoading: false, referenceProfiles: [], referenceProfileId: '', referenceResult: null, referenceLoading: false, versionAB: null, source, selectedTakeId: source.takes.find(take => !take.rejected)?.id || source.takes[0]?.id || null, tab: 'ab', report: null, reportKey: '', reportLoading: '', abA: source.takes[0]?.id || '', abB: source.takes[1]?.id || source.takes[0]?.id || '', currentItemId: '', peaks: new Map(), graph: null, playing: false, audioTime: 0 };
   const selectedTake = () => source.takes.find(take => take.id === state.selectedTakeId) || null;
   const selectedVersions = () => source.versions.filter(version => version.takeId === state.selectedTakeId).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
@@ -178,7 +182,7 @@ export async function openSourceSet(id, ctx) {
       const section = take && state.sectionResult?.target?.id === take.id ? sectionHtml(state.sectionResult) : '';
       const sectionBlock = take ? `<div class="source-section"><div class="source-section-head"><div><div class="eyebrow">SECTION REPORT</div><strong>Năng lượng theo thời gian</strong><small>Heuristic DSP · cửa sổ ${state.sectionResult?.windowSeconds || 2} giây</small></div><button class="button quiet small" data-source-section="${escape(take.id)}">${icon('sparkle')} ${state.sectionResult?.target?.id === take.id ? 'Phân tích lại' : 'Phân tích section'}</button></div>${state.sectionLoading ? '<p class="muted">Đang phân tích section…</p>' : section || '<p class="muted small-text">Tìm đoạn năng lượng phẳng, nhảy mức, kết bài đột ngột hoặc thiếu fade-out.</p>'}</div>` : '';
       const vocal = take && state.vocalQc?.target?.id === take.id ? vocalQcHtml(state.vocalQc) : '';
-      const vocalBlock = take ? `<div class="source-section"><div class="source-section-head"><div><div class="eyebrow">QC VOCAL STEM</div><strong>Sibilance · cao độ · hơi thở</strong><small>Cần model tách nhạc · không tự sửa file</small></div><button class="button quiet small" data-source-vocal-qc="${escape(take.id)}">${icon('sparkle')} ${state.vocalQc?.target?.id === take.id ? 'QC lại vocal' : 'QC vocal stem'}</button></div>${state.vocalQcLoading ? '<p class="muted">Đang tách vocal và phân tích…</p>' : vocal || '<p class="muted small-text">Tách vocal bằng Demucs local, đo sibilance 5–9 kHz, jitter cao độ và hơi thở. Chỉ báo flag, không sửa file.</p>'}</div>` : '';
+      const vocalBlock = take ? `<div class="source-section"><div class="source-section-head"><div><div class="eyebrow">QC VOCAL STEM</div><strong>Sibilance · cao độ · hơi thở</strong><small>${escape(vocalCapability.message)}</small></div><button class="button quiet small" data-source-vocal-qc="${escape(take.id)}" ${vocalCapability.ready ? '' : 'disabled'}>${icon('sparkle')} ${state.vocalQc?.target?.id === take.id ? 'QC lại vocal' : 'QC vocal stem'}</button></div>${state.vocalQcLoading ? '<p class="muted">Đang tách vocal và phân tích…</p>' : vocal || (vocalCapability.ready ? '<p class="muted small-text">Tách vocal bằng Demucs local, đo sibilance 5–9 kHz, jitter cao độ và hơi thở. Chỉ báo flag, không sửa file.</p>' : '')}</div>` : '';
       if (!take) panel.innerHTML = '<p class="muted">Chọn một take ở cột trái.</p>';
       else if (!summary) panel.innerHTML = `<div class="source-empty-tab"><strong>Chưa có báo cáo chất lượng</strong><p>Đo peak, loudness, crest, hiss, clipping, stereo và xuất spectrogram cho take này.</p><button class="button primary" data-source-analyze="${escape(take.id)}">${icon('sparkle')} Đo chất lượng</button></div>${sectionBlock}${vocalBlock}`;
       else {
@@ -280,6 +284,9 @@ export async function openSourceSet(id, ctx) {
   }
 
   async function analyzeVocalQc(take) {
+    const capability = modelCapability(await api('/api/health').catch(() => null), 'separationModel');
+    if (!capability.ready) { ctx.toast(capability.message); return; }
+    if (!ctx.isSourceView('source', id)) return;
     state.vocalQcLoading = true; renderTab(main());
     try {
       const job = await performJob('source-vocal-qc', { sourceId: source.id, targetType: 'take', targetId: take.id, tonal: true, endpoint: `/api/sources/${source.id}/vocal-qc`, title: 'Đang QC vocal stem' });
