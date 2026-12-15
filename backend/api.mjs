@@ -1,3 +1,6 @@
+import { renderDifference } from './difference-monitor.mjs';
+import { precisionSafety } from './precision-safety.mjs';
+import { detectPersistentTones } from './tonal-detection.mjs';
 import { audioInputArgs, audioOutputArgs } from './audio-format.mjs';
 import { AlbumStore, renderAlbum, renderAlbumVideo } from './album-studio.mjs';
 import { buildPlan, createMcpService } from './mcp-service.mjs';
@@ -27,7 +30,7 @@ import { ReferenceStore } from './reference-store.mjs';
 import { analyzeSections } from './section-report.mjs';
 import { analyzeVocal } from './vocal-qc.mjs';
 import { compareTakeFiles } from './take-compare.mjs';
-import { renderVersion, quickMetrics, adoptVersion } from './source-tools.mjs';
+import { renderVersion, quickMetrics, adoptVersion, audioMetadata } from './source-tools.mjs';
 import { storageReport, cleanStorage } from './storage.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -48,7 +51,7 @@ let activeJob;
 
 const mcpService = createMcpService({
   dataRoot, sourceStore, projectStore, referenceStore, albumStore, approvalRequests, startAlbum: startAlbumRender,
-  startAnalysis: startSourceAnalyze, startVersion: startSourceVersion,
+  startAnalysis: startSourceAnalyze, startVersion: startSourceVersion, startDifference: startSourceDifference,
   findJob: id => jobs.get(id), describeJob: describe,
   processingStatus: async () => {
     const ffmpeg = await ffmpegCapabilities();
@@ -359,6 +362,43 @@ async function startAlbumRender(id, payload) {
   return describe(job);
 }
 
+async function startSourceDifference(sourceId, payload) {
+  const record = await sourceStore.read(sourceId);
+  if (!record || record.revision !== payload.revision) throw Object.assign(new Error('Source revision conflict.'), { status: 409 });
+  const version = record.versions.find(item => item.id === payload.versionId);
+  const take = record.takes.find(item => item.id === version?.takeId);
+  if (!take) throw Object.assign(new Error('Version unavailable.'), { status: 404 });
+  if (activeJob) throw Object.assign(new Error('Another job is active.'), { status: 409 });
+  const job = { id: randomUUID(), type: 'source-difference', state: 'running', progress: 0,
+    message: 'Đang kiểm tra độ lệch mẫu', controller: new AbortController() };
+  const folder = path.join(jobsRoot, job.id);
+  const workDir = path.join(folder, 'work');
+  const signal = job.controller.signal;
+  jobs.set(job.id, job); activeJob = job.id;
+  (async () => {
+    try {
+      await mkdir(workDir, { recursive: true });
+      const source = sourceStore.takePath(sourceId, take);
+      const processed = sourceStore.versionPath(sourceId, version);
+      const formats = await Promise.all([source, processed].map(file => audioMetadata(file, signal)));
+      const { sampleRate, channels } = formats[0];
+      if (sampleRate !== formats[1].sampleRate || channels !== formats[1].channels) throw new Error('PCM formats differ.');
+      const report = await renderDifference({ source, processed, sampleRate, channels, workDir,
+        outputPath: path.join(folder, 'difference.wav'), signal, runFFmpeg });
+      signal.throwIfAborted();
+      job.result = { report, versionId: version.id, audioUrl: `/api/jobs/${job.id}/difference.wav` };
+      job.state = 'done'; job.progress = 100; job.message = 'Đã tạo tín hiệu sai biệt';
+    } catch (error) {
+      job.state = signal.aborted ? 'cancelled' : 'failed';
+      job.error = error.message; job.message = job.error;
+    } finally {
+      await rm(job.state === 'done' ? workDir : folder, { recursive: true, force: true }).catch(() => {});
+      if (activeJob === job.id) activeJob = null;
+    }
+  })();
+  return describe(job);
+}
+
 async function startSourceAnalyze(sourceId, payload) {
   const record = await sourceStore.read(sourceId); if (!record) throw Object.assign(new Error('Không tìm thấy Nguồn nhạc.'), { status: 404 });
   if (payload.revision !== undefined && record.revision !== payload.revision) throw Object.assign(new Error('Source revision conflict.'), { status: 409 });
@@ -374,6 +414,9 @@ async function startSourceAnalyze(sourceId, payload) {
     try {
       await mkdir(workDir, { recursive: true });
       const report = await analyzeAudio({ inputPath, outputDir: workDir, region: payload.region, signal, progress: (value, message) => update(job, value, message) });
+      if (payload.tonal === true && payload.region === undefined) {
+        report.tonal = await detectPersistentTones(inputPath, signal);
+      }
       signal.throwIfAborted();
       if (payload.region !== undefined) {
         job.result = { report };
@@ -660,6 +703,10 @@ export async function handleApi(request, response, url) {
       json(response, 201, await albumStore.lock(url.pathname.split('/')[3], await bodyJson(request)));
     } else if (request.method === 'POST' && /^\/api\/albums\/[a-f0-9-]+\/render$/.test(url.pathname)) {
       json(response, 202, await startAlbumRender(url.pathname.split('/')[3], await bodyJson(request)));
+    } else if (request.method === 'POST' && url.pathname === '/api/effects/precision-safety') {
+      const { steps, sampleRate } = await bodyJson(request);
+      const precision = normalizeSteps(steps).filter(step => step.enabled && step.type === 'precisionTonalRepair');
+      json(response, 200, { effects: precision.map(step => ({ step, safety: precisionSafety(step, sampleRate) })) });
     } else if (request.method === 'GET' && url.pathname === '/api/effects') {
       json(response, 200, { effects: effectSchemas(), ffmpeg: await ffmpegCapabilities() });
     } else if (request.method === 'GET' && url.pathname === '/api/reference-profiles') {
@@ -716,6 +763,8 @@ export async function handleApi(request, response, url) {
       }
       const stored = await sourceStore.readReport(sourceId, reportId);
       json(response, 200, { plan: buildPlan({ sourceId, takeId, reportId, revision, intent: intent.trim() }, stored.report) });
+    } else if (request.method === 'POST' && /^\/api\/sources\/[a-f0-9-]+\/difference$/.test(url.pathname)) {
+      json(response, 202, await startSourceDifference(url.pathname.split('/')[3], await bodyJson(request)));
     } else if (request.method === 'POST' && /^\/api\/sources\/[a-f0-9-]+\/analyze$/.test(url.pathname)) {
       const value = await bodyJson(request);
       json(response, 202, await startSourceAnalyze(url.pathname.split('/')[3], value));
@@ -861,6 +910,11 @@ export async function handleApi(request, response, url) {
         json(response, 200, job.result.report);
       }
       return true;
+    } else if (request.method === 'GET' && /^\/api\/jobs\/[a-f0-9-]+\/difference\.wav$/.test(url.pathname)) {
+      const id = url.pathname.split('/')[3];
+      const job = jobs.get(id);
+      if (job?.type !== 'source-difference' || job.state !== 'done') throw Object.assign(new Error('Difference unavailable.'), { status: 404 });
+      await serveSourceAudio(request, response, path.join(jobsRoot, id, 'difference.wav'), 'audio/wav'); return true;
     } else if (request.method === 'GET' && /^\/api\/jobs\/[a-f0-9-]+\/source-preview\/(original|processed)$/.test(url.pathname)) {
       const [, , , jobId, , variant] = url.pathname.split('/');
       const job = jobs.get(jobId);

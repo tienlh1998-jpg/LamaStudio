@@ -7,6 +7,7 @@ import ffmpeg from './ffmpeg-runtime.mjs';
 import { processDenoise } from './audio-filters.mjs';
 import { masterAudio } from './audio-master.mjs';
 import { analyzeReference } from './audio-analysis.mjs';
+import { precisionSafety } from './precision-safety.mjs';
 import { compileEffect, isStereoEffect, normalizeSteps } from './effect-registry.mjs';
 
 function capture(args, signal) {
@@ -46,6 +47,10 @@ export async function renderVersion({ takePath, steps, outputPath, workDir, sign
     };
     const effect = compileEffect(step);
     if (effect) {
+      if (step.type === 'precisionTonalRepair') {
+        const info = await capture([...audioInputArgs(current), '-t', '0', '-map', '0:a:0', '-f', 'null', '-'], signal);
+        precisionSafety(step, Number(/Audio:[^\r\n]*?, (\d+) Hz/.exec(info)?.[1]));
+      }
       if (isStereoEffect(step)) {
         const info = await capture([...audioInputArgs(current), '-t', '0', '-map', '0:a:0', '-f', 'null', '-'], signal);
         if (!/Stream #.*Audio:.*?,\s*stereo(?:,|\s)/.test(info)) throw new Error('Stereo effects require a stereo source.');
@@ -115,6 +120,15 @@ export async function renderVersion({ takePath, steps, outputPath, workDir, sign
     await rm(temporary, { force: true }).catch(() => {});
   }
   onProgress(100, 'Version đã sẵn sàng');
+}
+
+export async function audioMetadata(inputPath, signal) {
+  const stderr = await capture([...audioInputArgs(inputPath), '-map', '0:a:0', '-t', '0', '-f', 'null', '-'], signal);
+  const audio = /Stream #.*Audio:[^\r\n]*/.exec(stderr)?.[0] ?? '';
+  const sampleRate = Number(/, (\d+) Hz/.exec(audio)?.[1]);
+  const channels = /, mono,/.test(audio) ? 1 : /, stereo,/.test(audio) ? 2 : Number(/, (\d+) channels,/.exec(audio)?.[1]);
+  if (!sampleRate || !channels) throw new Error('Could not determine PCM audio layout.');
+  return { sampleRate, channels };
 }
 
 export async function quickMetrics(inputPath, signal, rawPcm) {

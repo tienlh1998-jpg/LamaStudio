@@ -28,3 +28,7 @@ Ví dụ vùng `{"start":12.5,"end":19.25}` tính theo giây trên source. Từn
 Trong các tool có `requestId`, gửi cùng UUID khi thử lại cùng input. Dùng UUID mới sau khi sửa input. Việc lưu report hoặc version làm tăng source revision. Gọi lại `get_source` trước khi khởi tạo bước kế tiếp.
 
 Với render_album, `videoPreview: {start, end}` yêu cầu MP4 của khoảng 0,5–60 giây theo timeline album. Kết quả có `videoPreviewUrl`; `video: true` vẫn tạo MP4 đầy đủ riêng.
+
+## Precision tonal restoration
+
+Pass tonal: true to analyze_audio to collect persistent tonal evidence; get_audio_report returns report.tonal. analyze_filter_safety accepts {steps, sampleRate} and reports the precision filter model. generate_difference_signal accepts {sourceId, versionId, revision, requestId?}, emits an owned job and resolves to a Float32 delta URL and metrics. Join it with the existing validate_effect_chain, render_preview and render_version. The new precisionTonalRepair step has frequency, q, gain, precision (float64), and the usual region/enabled/schemaVersion fields.

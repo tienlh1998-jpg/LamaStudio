@@ -19,3 +19,7 @@
 | Expanded roadmap | DEFERRED | Optional Python DSP, VST3, local/cloud LLM provider, remote MCP and broader editor integrations. |
 
 No production release is proposed in this checkpoint. Preserve the model and artistic validation gates when deciding whether to promote this branch.
+
+## Precision tonal restoration
+
+Real-file selective restoration passes registry, service and MCP execution. The existing model, dependency and artistic acceptance gates remain. See [TEST-LAMA-001 evidence](TEST-LAMA-001-END-TO-END.md).

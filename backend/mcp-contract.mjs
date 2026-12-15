@@ -33,19 +33,25 @@ export const tools = {
   get_source: ['Get source identity and revision.', source],
   list_takes: ['List takes for a source.', source],
   list_versions: ['List versions for a source.', source],
-  analyze_audio: ['Start full-file audio analysis.', target],
+  analyze_audio: ['Start full-file audio analysis, optionally including persistent tonal evidence.', { ...target, tonal: z.boolean().optional() }],
   analyze_audio_region: ['Analyze an audio region from 0.2 to 60 seconds.', { ...target, region }],
   measure_loudness: ['Measure LUFS and true peak in an analysis job.', target],
   get_audio_report: ['Read a stored source analysis report.', { ...source, reportId: assetId }],
   generate_qc_report: ['Start a technical QC report for a take or version.', target],
   list_effects: ['List registered effects.', {}],
   get_effect_schema: ['Get one effect parameter schema.', { type: z.string().max(40) }],
+  analyze_filter_safety: ['Model precision EQ response, phase, impulse and pole stability at the supplied sample rate.', {
+    steps, sampleRate: z.number().int().min(8000).max(192000)
+  }],
   validate_effect_chain: ['Validate a bounded effect chain.', { steps }],
   create_processing_plan: ['Create an advisory plan from a stored take report.', {
     ...source, revision, takeId: assetId, reportId: assetId, intent: z.string().trim().min(1).max(500)
   }],
   render_preview: ['Render a region for A/B listening.', { ...processing, region }],
   render_version: ['Render a new immutable version.', processing],
+  generate_difference_signal: ['Create a Float32 source-minus-version monitor with alignment and statistics.', {
+    ...version, revision, requestId: assetId.optional()
+  }],
   compare_versions: ['Get stored independent measurements for two versions of one take.', { ...version, otherVersionId: assetId }],
   get_job_status: ['Check an MCP job state.', { jobId: assetId }],
   get_job_result: ['Read an MCP job and its result.', { jobId: assetId }],

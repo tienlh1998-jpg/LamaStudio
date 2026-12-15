@@ -16,3 +16,7 @@ Với Đêm Ba Mươi, xác định asset theo tên và ID nhận diện, đo ta
 Với album, người dùng tạo album, khóa version đã duyệt và đặt hiệu ứng chuyển bài trong UI. Sau khi cấp album ID, đọc revision, render `clean` và lấy chapters/QC từ job. Chỉ tạo Radio Edition khi được yêu cầu. Tên track và Suno ID là metadata, còn audio cần được cung cấp dưới dạng file local.
 
 Các job trả ID để theo dõi và hủy. Khi gặp FORBIDDEN, kiểm tra cấu hình phạm vi. Khi gặp CONFLICT, đọc lại source hoặc album và xác nhận ý định trước khi thử lại. Dịch vụ local không có provider LLM tích hợp. Agent bên ngoài có thể phân tích report, đề xuất tham số và dùng cùng pipeline. Quyết định nghiệm thu nghệ thuật thuộc người nghe.
+
+## Precision tonal restoration
+
+For a narrow-band case, set tonal: true on analyze_audio and retrieve measured evidence with get_audio_report. Treat the origin as unknown; use create_processing_plan, validate_effect_chain and analyze_filter_safety before auditioning. Compare a new immutable version with generate_difference_signal. A delta may include vocal, instruments and phase differences. Keep artistic approval separate and avoid adoption until approved.

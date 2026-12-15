@@ -10,3 +10,7 @@
 - Added sequential batch rendering of a saved restoration preset across explicitly selected sources. Existing approval and album locks remain independent.
 - Added selectable MP4 preview regions to Album Studio and the MCP album job. Fixed waveform timestamp rebasing and full export duration.
 - Completed [ten-WAV UI acceptance](ACCEPTANCE_UI.md) with source integrity, a late cue in all required outputs, and a karaoke/short regression.
+
+## Precision tonal restoration
+
+Replayed Đêm Ba Mươi through HTTP and actual stdio MCP. Both decoded outputs match. Preserved source, PoC and isolated replay artifacts. See [TEST-LAMA-001](TEST-LAMA-001-END-TO-END.md).

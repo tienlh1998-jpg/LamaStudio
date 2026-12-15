@@ -13,6 +13,11 @@ const effects = {
   highpass: { parameters: { frequency: frequency(30), q }, compile: step => `highpass=f=${step.frequency}:t=q:w=${step.q}:r=f64` },
   lowpass: { parameters: { frequency: frequency(16000), q }, compile: step => `lowpass=f=${step.frequency}:t=q:w=${step.q}:r=f64` },
   parametricEq: eq('equalizer', 1000),
+  precisionTonalRepair: {
+    parameters: { frequency: range(80, 8000, 1000, 'Hz'), q: range(21, 200, 100, 'Q'),
+      gain: range(-6, 0, -3, 'dB'), precision: { enum: ['float64'], default: 'float64' } },
+    compile: step => `equalizer=f=${step.frequency}:t=q:w=${step.q}:g=${step.gain}:r=f64`
+  },
   lowShelf: eq('lowshelf', 120),
   highShelf: eq('highshelf', 8000),
   notch: { parameters: { frequency: frequency(1000), q }, compile: step => `bandreject=f=${step.frequency}:t=q:w=${step.q}:r=f64` },

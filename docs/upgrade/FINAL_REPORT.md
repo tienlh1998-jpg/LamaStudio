@@ -34,3 +34,7 @@ For rollback, use a separate checkout at efb4028 or e9088378478001043277aa81dce6
 ## Remaining limits
 
 Each step can be restricted to a source-coordinate interval with 10 ms linear crossfades at its boundaries. Region preview renders the selected crop, so long-memory effects and loudness normalization can respond differently from a full render. The effect editor has one named-by-purpose local preset slot and an undo stack within its dialog. Model inference, full album video performance, and final album listening remain unverified. Album intro/outro, 4K, a multi-provider AI UI, advanced telemetry such as integrated loudness trend, and broader album authoring tools through MCP are outside this checkpoint. No source WAV from the production album was supplied.
+
+## Precision tonal restoration
+
+The [real-file TEST-LAMA-001 replay](TEST-LAMA-001-END-TO-END.md) passes HTTP and MCP rendering at Q=200, −3 dB. Both replay files are PCM-identical and within 1 LSB of the previous CLI PoC. This verifies the application path. Artistic approval remains separate.

@@ -101,7 +101,7 @@ function silenceAccumulator() {
   };
 }
 
-function fft(real, imaginary) {
+export function fft(real, imaginary) {
   const size = real.length;
   for (let index = 1, reversed = 0; index < size; index++) {
     let bit = size >> 1;

@@ -72,6 +72,10 @@ test('stdio tools use the running audio service and enforce scope, approval and 
     }
     throw new Error('Audio job timed out.');
   };
+  const precision = [{ type: 'precisionTonalRepair', frequency: 440, q: 200, gain: -3 }];
+  assert.equal((await value('validate_effect_chain', { steps: precision })).steps[0].q, 200);
+  assert.equal((await call('validate_effect_chain', { steps: [{ ...precision[0], q: 201 }] })).isError, true);
+  assert.equal((await value('analyze_filter_safety', { steps: precision, sampleRate: 16000 })).effects.length, 1);
   assert.deepEqual((await value('list_sources', {})).sources.map(item => item.id), [source.id]);
   assert.equal((await call('get_source', { sourceId: outside.id })).structuredContent.code, 'FORBIDDEN');
   assert.equal((await call('get_source', { sourceId: '../private' })).isError, true);

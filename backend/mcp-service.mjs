@@ -1,3 +1,4 @@
+import { precisionSafety } from './precision-safety.mjs';
 import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { timingSafeEqual } from 'node:crypto';
@@ -32,7 +33,7 @@ const scope = name => new Set(String(process.env[name] || '').split(',').map(val
   .filter(value => assetId.safeParse(value).success));
 
 export function createMcpService({ dataRoot, sourceStore, projectStore, referenceStore, startAnalysis,
-  startVersion, albumStore, startAlbum, findJob, describeJob, processingStatus, adopt, approvalRequests, log }) {
+  startVersion, startDifference, albumStore, startAlbum, findJob, describeJob, processingStatus, adopt, approvalRequests, log }) {
   const sources = scope('LUMA_MCP_SOURCE_IDS');
   const projects = scope('LUMA_MCP_PROJECT_IDS');
   const albums = scope('LUMA_MCP_ALBUM_IDS');
@@ -110,6 +111,10 @@ export function createMcpService({ dataRoot, sourceStore, projectStore, referenc
       if (!effect) throw failure(404, 'Effect not found.');
       return { effect };
     }
+    if (name === 'analyze_filter_safety') {
+      const precision = normalizeSteps(args.steps).filter(step => step.enabled && step.type === 'precisionTonalRepair');
+      return { effects: precision.map(step => ({ step, safety: precisionSafety(step, args.sampleRate) })) };
+    }
     if (name === 'validate_effect_chain') return { steps: normalizeSteps(args.steps) };
     if (name === 'list_albums') return { albums: await Promise.all([...albums].map(id => albumStore.read(id))) };
     if (name === 'get_album' || name === 'render_album') {
@@ -154,6 +159,13 @@ export function createMcpService({ dataRoot, sourceStore, projectStore, referenc
         throw failure(404, 'The selected report does not describe this take.');
       }
       return { plan: buildPlan(args, await report(record, args.reportId)) };
+    }
+    if (name === 'generate_difference_signal') {
+      const version = resolveAsset(record, 'version', args.versionId);
+      await assetPath(record, 'version', args.versionId);
+      await assetPath(record, 'take', version.takeId);
+      await guardWorkspacePath(dataRoot, path.join(dataRoot, 'jobs'));
+      return register(await startDifference(record.id, args));
     }
     if (name === 'compare_versions') {
       const first = resolveAsset(record, 'version', args.versionId);
@@ -243,7 +255,13 @@ export function buildPlan(args, report) {
   const hum = report.metrics?.hum;
   const findings = [];
   const steps = [];
-  if (hum && [50, 60].includes(hum.frequency) && hum.prominence >= 8) {
+  for (const tone of (report.tonal?.components ?? []).slice(0, 4)) {
+    findings.push({ evidence: tone, confidence: 'heuristic', alternatives: ['Sustained instrument harmonic', 'A stable tonal artifact'],
+      benefit: 'A narrow trial cut can reduce the measured component.', risk: 'Possible ringing and attenuation of musical material.',
+      listeningCheckpoints: tone.regions.slice(0, 3) });
+    steps.push({ type: 'precisionTonalRepair', frequency: tone.frequency, q: 100, gain: -2 });
+  }
+  if (!steps.length && hum && [50, 60].includes(hum.frequency) && hum.prominence >= 8) {
     findings.push({ evidence: hum, region: report.coverage?.sampled?.ranges ?? [], confidence: 'heuristic',
       benefit: 'Reduce energy at the reported mains frequency.', risk: 'May attenuate musical bass harmonics.' });
     steps.push({ type: 'dehum', frequency: hum.frequency, depth: 6 });

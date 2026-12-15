@@ -14,3 +14,7 @@
 | NEW | Album Studio | PASS for locked tracks, audio, chapters, QC and 1080p fixture |
 | DEFERRED | Model-specific and artistic acceptance | BLOCKER pending source WAVs or model validation |
 | DEFERRED | Python, VST3, remote transport, 4K | DEFERRED |
+
+## Precision tonal restoration
+
+Precision restoration has a separate validated high-Q effect, bounded tonal scan and a source-minus-version monitor. TEST-LAMA-001 passes the backend and stdio renders. Artistic approval is pending.

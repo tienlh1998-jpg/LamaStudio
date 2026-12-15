@@ -1,5 +1,5 @@
 const labels = {
-  gain: 'Âm lượng', highpass: 'Cắt tần thấp', lowpass: 'Cắt tần cao',
+  precisionTonalRepair: 'Phục hồi âm hẹp (nâng cao)', gain: 'Âm lượng', highpass: 'Cắt tần thấp', lowpass: 'Cắt tần cao',
   parametricEq: 'EQ tham số', lowShelf: 'EQ dải thấp', highShelf: 'EQ dải cao',
   notch: 'Lọc dải hẹp', dehum: 'Giảm ù điện', declick: 'Giảm tiếng lách tách',
   denoise: 'Giảm tạp âm', deharsh: 'Giảm gắt', deesser: 'Giảm âm xuýt',
@@ -9,7 +9,7 @@ const labels = {
 export const effectLabel = type => labels[type] ?? type;
 
 const parameterLabels = {
-  frequency: 'Tần số', gain: 'Mức chỉnh', depth: 'Độ giảm', strength: 'Cường độ',
+  precision: 'Độ chính xác', frequency: 'Tần số', gain: 'Mức chỉnh', depth: 'Độ giảm', strength: 'Cường độ',
   mode: 'Chế độ', intensity: 'Cường độ', amount: 'Mức áp dụng', threshold: 'Ngưỡng',
   ratio: 'Tỉ lệ', attack: 'Thời gian tác động', release: 'Thời gian nhả', ceiling: 'Trần đỉnh',
   balance: 'Cân bằng', width: 'Độ rộng', targetLufs: 'Loudness mục tiêu', truePeak: 'Trần true peak',
@@ -28,6 +28,9 @@ export function showEffectChain({ ctx, take, versions, effects, profiles, submit
       <div class="source-form-row"><button class="button quiet" data-chain-undo>Hoàn tác</button><button class="button quiet" data-chain-save>Lưu preset</button><button class="button quiet" data-chain-load>Nạp preset</button></div>
       <div class="source-form-row"><label class="control-label">Từ (giây)<input data-chain-start type="number" min="0" step="0.01" value="0"></label><label class="control-label">Đến (giây)<input data-chain-end type="number" min="0.2" step="0.01" value="${Math.min(15, take.duration || 15)}"></label></div>
       <div class="source-form-row"><button class="button quiet" data-chain-analyze>Phân tích vùng</button><button class="button quiet" data-chain-preview>Nghe thử vùng</button><button class="button primary" data-chain-render>Tạo version toàn bài</button></div>
+      <details><summary>An toàn bộ lọc nâng cao</summary>
+        <label class="control-label">Tần số lấy mẫu nguồn (Hz)<input data-chain-rate type="number" min="8000" max="192000" value="48000"></label>
+        <button class="button quiet" data-chain-safety>Đo mô hình bộ lọc</button><p data-chain-safety-result role="status"></p></details>
       <p data-chain-status role="status"></p><div data-chain-result></div>
     </div>`);
   const select = name => dialog.querySelector(`[data-chain-${name}]`);
@@ -148,8 +151,10 @@ export function showEffectChain({ ctx, take, versions, effects, profiles, submit
     try {
       const { plan } = await advisor(select('intent').value);
       if (!plan.steps.length) { panel.textContent = 'Chưa có bằng chứng đủ rõ để đề xuất thay đổi. Có thể giữ take gốc.'; return; }
-      const finding = plan.findings[0];
-      panel.textContent = `Mẫu phổ có đỉnh gần ${finding.evidence.frequency} Hz, cao hơn nền ${finding.evidence.prominence.toFixed(1)} dB. Đây là dấu hiệu ước lượng. Bộ lọc có thể làm yếu hài của nhạc cụ trầm.`;
+      panel.textContent = plan.findings.map(({ evidence }) => {
+        const prominence = evidence.prominenceDb ?? evidence.prominence;
+        return `Đỉnh ${evidence.frequency.toFixed(1)} Hz cao hơn nền ${prominence.toFixed(1)} dB.`;
+      }).join(' ') + ' Nguồn âm chưa xác định. Nghe A/B trước khi duyệt.';
       const add = document.createElement('button');
       add.type = 'button';
       add.className = 'button quiet small';
@@ -162,6 +167,19 @@ export function showEffectChain({ ctx, take, versions, effects, profiles, submit
       panel.append(' ', add);
     } catch (error) { panel.textContent = error.message; }
     finally { button.disabled = false; }
+  };
+
+  select('safety').onclick = async () => {
+    const status = select('safety-result');
+    try {
+      const response = await fetch('/api/effects/precision-safety', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ steps: chain, sampleRate: select('rate').valueAsNumber }) });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error);
+      status.textContent = data.effects.length ? data.effects.map(({ step, safety }) =>
+        `${step.frequency} Hz · đuôi mô hình −60 dB sau ${(safety.impulse.poleEnvelope60DbSeconds * 1000).toFixed(0)} ms. ${step.q >= 100 ? 'Q cao, nghe kiểm tra ringing.' : ''}`
+      ).join(' ') : 'Chuỗi chưa có bước phục hồi âm hẹp đang bật.';
+    } catch (error) { status.textContent = error.message; }
   };
 
   async function run(kind) {

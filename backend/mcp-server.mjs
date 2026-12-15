@@ -10,7 +10,7 @@ if (!token || !Number.isInteger(port) || port < 1 || port > 65535) {
   throw new Error('Set LUMA_MCP_TOKEN and a valid LUMA_MCP_PORT before starting the stdio server.');
 }
 const writes = new Set(['analyze_audio', 'analyze_audio_region', 'measure_loudness', 'generate_qc_report',
-  'render_preview', 'render_version', 'render_album', 'cancel_job', 'request_version_approval', 'adopt_approved_version']);
+  'generate_difference_signal', 'render_preview', 'render_version', 'render_album', 'cancel_job', 'request_version_approval', 'adopt_approved_version']);
 for (const [name, [description, shape]] of Object.entries(tools)) {
   server.registerTool(name, { description, inputSchema: z.strictObject(shape), annotations: { readOnlyHint: !writes.has(name), destructiveHint: false, openWorldHint: false } }, async args => {
     try {
