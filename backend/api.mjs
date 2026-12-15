@@ -80,7 +80,7 @@ let activeJob;
 const mcpService = createMcpService({
   dataRoot, sourceStore, projectStore, referenceStore, albumStore, approvalRequests, startAlbum: startAlbumRender,
   startAnalysis: startSourceAnalyze, startVersion: startSourceVersion, startDifference: startSourceDifference,
-  findJob: readJob, describeJob: describe,
+  findJob: readJob, describeJob: describe, reconcileJob: flagJobForReconciliation,
   processingStatus: async () => {
     const ffmpeg = await ffmpegCapabilities();
     return { busy: Boolean(activeJob), ffmpeg: ffmpeg.available, ffmpegVersion: ffmpeg.version,
@@ -121,8 +121,14 @@ async function registerJob(job) {
   }
 }
 async function finishJob(job) {
-  try { await writeJob(job); }
+  if (job.reconciliationRequired) {
+    job.state = 'reconciliation_required';
+    job.result = undefined;
+  }
+  try { await writeJob(job); job.terminalRecorded = true; }
   catch (error) {
+    job.state = 'reconciliation_required';
+    job.result = undefined;
     job.reconciliationRequired = true;
     job.message += ' · Cần đối soát nhật ký tác vụ.';
     console.error('Job lifecycle write failed:', job.id, error.code);
@@ -130,9 +136,24 @@ async function finishJob(job) {
     if (activeJob === job.id) activeJob = null;
   }
 }
+async function flagJobForReconciliation(id) {
+  const job = jobs.get(id);
+  if (!job) return;
+  job.reconciliationRequired = true;
+  if (job.state !== 'running') {
+    job.state = 'reconciliation_required';
+    job.result = undefined;
+    await writeJob(job);
+  }
+}
 async function readJob(id) {
   if (!uuid(id)) return null;
-  if (jobs.has(id)) return jobs.get(id);
+  if (jobs.has(id)) {
+    const job = jobs.get(id);
+    if (job.reconciliationRequired) return { ...job, state: 'reconciliation_required', result: undefined };
+    if (job.state === 'done' && !job.terminalRecorded) return { ...job, state: 'running', result: undefined };
+    return job;
+  }
   const filename = path.join(lifecycleRoot, `${id}.json`);
   await guardWorkspacePath(dataRoot, filename);
   try {
@@ -153,6 +174,38 @@ async function readJob(id) {
     if (error.code === 'ENOENT') return null;
     throw Object.assign(new Error('Job record unavailable. Review the workspace.'), { status: 503, cause: error });
   }
+}
+async function radioApproval(id, job, confirm) {
+  const radio = job.result.report.radio;
+  const folder = path.join(jobsRoot, id);
+  const approvalFile = path.join(folder, 'radio-approval.json');
+  await guardWorkspacePath(dataRoot, approvalFile);
+  const audio = path.join(folder, `album.${job.result.extension}`);
+  if (confirm) {
+    if (radio?.validation !== 'TECHNICAL_PASS') throw Object.assign(new Error('Radio QC gate failed.'), { status: 409 });
+    const { albumId, revision } = job.result.report;
+    const album = await albumStore.read(albumId);
+    if (album.revision !== revision) throw Object.assign(new Error('Album revision changed.'), { status: 409 });
+    await guardWorkspacePath(dataRoot, audio);
+    const sha256 = await audioChecksum(audio);
+    if (sha256 !== radio.encodedSha256) throw Object.assign(new Error('Encoded audio changed after technical QC.'), { status: 409 });
+    const approval = { state: 'approved', jobId: id, albumId, revision, sha256, approvedAt: new Date().toISOString(), actor: 'local-ui' };
+    await audit({ ...approval, operation: 'radio-approval-authorized' });
+    try { await writeFile(approvalFile, JSON.stringify(approval), { flag: 'wx', flush: true }); }
+    catch (error) { if (error.code !== 'EEXIST') throw error; }
+  }
+  const approval = await readFile(approvalFile, 'utf8').then(JSON.parse).catch(error => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (!approval || approval.jobId !== id || approval.state !== 'approved' || radio?.validation !== 'TECHNICAL_PASS'
+      || approval.albumId !== job.result.report.albumId || approval.revision !== job.result.report.revision
+      || approval.sha256 !== radio.encodedSha256) {
+    throw Object.assign(new Error('Radio output requires explicit approval.'), { status: 409 });
+  }
+  await guardWorkspacePath(dataRoot, audio);
+  if (await audioChecksum(audio) !== approval.sha256) throw Object.assign(new Error('Approved audio checksum changed.'), { status: 409 });
+  return { approval, audio, finalUrl: `/api/jobs/${id}/album/final` };
 }
 function update(job, progress, message) {
   if (job.state !== 'running') return;
@@ -257,6 +310,7 @@ async function startAudioTool(payload) {
   if (sources.some(source => !source.type.startsWith('audio/'))) throw new Error('Chỉ nhận file âm thanh.');
   const modelPath = path.join(root, 'models', 'htdemucs-onnx', 'htdemucs_fp16weights.onnx');
   if (['vocals', 'beat', 'stems'].includes(tool)) {
+    if (!availableProviders().length) throw Object.assign(new Error('Optional ONNX runtime unavailable.'), { status: 503 });
     const modelInfo = await stat(modelPath).catch(() => null);
     if (!modelInfo || modelInfo.size < 150 * 1024 * 1024) throw new Error('Chưa cài model tách nhạc. Chạy `npm run setup:separation-model` một lần rồi thử lại.');
     if (!['auto', 'cpu', 'dml'].includes(payload.provider || 'auto')) throw new Error('Bộ xử lý không hợp lệ.');
@@ -467,6 +521,7 @@ async function startAlbumRender(id, payload) {
     try {
       const report = await renderAlbum({ album, scope: albumStore, workDir, outputPath: path.join(folder, filename),
         format, edition, radio: payload.radio, signal, runFFmpeg, progress: (value, message) => update(job, value, message) });
+      if (report.radio) report.radio.encodedSha256 = await audioChecksum(path.join(folder, filename));
       if (clip && clip.end > report.chapters.at(-1).end + .001) throw Object.assign(new Error('Đoạn MP4 vượt thời lượng album.'), { status: 400 });
       if (payload.video === true) {
         await renderAlbumVideo({ album, report, audioPath: path.join(folder, filename), workDir,
@@ -662,7 +717,10 @@ async function startSourceVersion(sourceId, payload) {
       completed = true;
       await audit({ actor: 'processing-service', operation: 'render-version', sourceId, takeId: take.id,
         versionId: allocation.versionId, steps, metrics, result: 'done', ...provenance })
-        .catch(error => console.error('Audit write failed:', error.code));
+        .catch(error => {
+          job.reconciliationRequired = true;
+          console.error('Audit write failed for committed version:', job.id, error.code);
+        });
       job.result = { version: updated.versions.find(item => item.id === allocation.versionId) };
       job.state = 'done'; job.progress = 100; job.indeterminate = false; job.message = 'Version đã sẵn sàng'; completed = true;
     } catch (error) { job.state = signal.aborted ? 'cancelled' : 'failed'; job.error = signal.aborted ? 'Đã hủy tác vụ.' : error.message; job.message = job.error; }
@@ -762,6 +820,7 @@ async function startSourceSection(sourceId, payload) {
 }
 
 async function startSourceVocalQc(sourceId, payload) {
+  if (!availableProviders().length) throw Object.assign(new Error('Optional ONNX runtime unavailable.'), { status: 503 });
   const source = await sourceStore.read(sourceId); if (!source) throw Object.assign(new Error('Không tìm thấy Nguồn nhạc.'), { status: 404 });
   const targetType = payload.targetType === 'version' ? 'version' : 'take'; const target = targetType === 'take' ? source.takes.find(item => item.id === payload.targetId) : source.versions.find(item => item.id === payload.targetId);
   if (!target) throw new Error('Không tìm thấy take/version để QC vocal.');
@@ -837,7 +896,12 @@ export async function handleApi(request, response, url) {
       try { separationModel = (await stat(path.join(root, 'models', 'htdemucs-onnx', 'htdemucs_fp16weights.onnx'))).size > 150 * 1024 * 1024; } catch {}
       try { await browserPath(); browser = true; } catch {}
       const settings = await projectStore.settings();
-      json(response, 200, { ok: true, version: packageMetadata.version, projectStorage: true, model, separationModel, browser, ffmpeg: (await ffmpegCapabilities()).available, engine: 'Omni CTC 300M v2', providers: availableProviders(), defaultProvider: availableProviders().includes(settings.computeProvider) ? settings.computeProvider : 'auto', activeJob: activeJob ? describe(jobs.get(activeJob)) : null });
+      const providers = availableProviders();
+      json(response, 200, { ok: true, version: packageMetadata.version, projectStorage: true,
+        model: model && providers.length > 0, separationModel: separationModel && providers.length > 0,
+        optionalOnnx: providers.length ? 'NOT_VERIFIED' : 'DISABLED', browser, ffmpeg: (await ffmpegCapabilities()).available,
+        engine: 'Omni CTC 300M v2', providers, defaultProvider: providers.includes(settings.computeProvider) ? settings.computeProvider : 'auto',
+        activeJob: activeJob ? describe(jobs.get(activeJob)) : null });
     } else if (request.method === 'GET' && url.pathname === '/api/albums') {
       json(response, 200, { albums: await albumStore.list() });
     } else if (request.method === 'POST' && url.pathname === '/api/albums') {
@@ -854,7 +918,16 @@ export async function handleApi(request, response, url) {
     } else if (request.method === 'POST' && /^\/api\/albums\/[a-f0-9-]+\/draft$/.test(url.pathname)) {
       json(response, 200, await albumStore.updateDraft(url.pathname.split('/')[3], await bodyJson(request)));
     } else if (request.method === 'POST' && /^\/api\/albums\/[a-f0-9-]+\/lock$/.test(url.pathname)) {
-      json(response, 201, await albumStore.lock(url.pathname.split('/')[3], await bodyJson(request)));
+      const id = url.pathname.split('/')[3];
+      const { sourceId, versionId, revision, sourceRevision, ...changes } = await bodyJson(request);
+      if (![id, sourceId, versionId].every(uuid) || !Number.isInteger(revision) || !Number.isInteger(sourceRevision)) {
+        throw Object.assign(new Error('Invalid album lock request.'), { status: 400 });
+      }
+      const event = { actor: 'local-ui', operation: 'album-lock', albumId: id, sourceId, versionId, revision, sourceRevision };
+      await audit({ ...event, stage: 'intent' });
+      const album = await albumStore.lock(id, { sourceId, versionId, revision, sourceRevision, ...changes });
+      const recorded = await audit({ ...event, stage: 'committed', outputRevision: album.revision }).then(() => true, () => false);
+      json(response, 201, recorded ? album : { ...album, reconciliationRequired: true });
     } else if (request.method === 'POST' && /^\/api\/albums\/[a-f0-9-]+\/transition$/.test(url.pathname)) {
       json(response, 202, await startAlbumTransition(url.pathname.split('/')[3], await bodyJson(request)));
     } else if (request.method === 'POST' && /^\/api\/albums\/[a-f0-9-]+\/listening-note$/.test(url.pathname)) {
@@ -986,11 +1059,12 @@ export async function handleApi(request, response, url) {
         if (record.approvedVersionId !== versionId || (expectedRevision !== undefined && expectedRevision !== record.revision)) {
           throw Object.assign(new Error('Cần duyệt đúng version hiện tại trước khi đưa vào dự án.'), { status: 409 });
         }
+        await audit({ actor: 'local-ui', operation: 'adopt-approved-version', stage: 'intent', sourceId: id, versionId, revision: record.revision });
         return adoptVersion({ versionPath: sourceStore.versionPath(id, version), mediaRoot, name: `${record.title} - master.wav` });
       });
-      await audit({ actor: 'local-ui', operation: 'adopt-approved-version', sourceId: id, versionId, assetId: asset.id })
-        .catch(error => console.error('Audit write failed:', error.code));
-      json(response, 201, asset);
+      const recorded = await audit({ actor: 'local-ui', operation: 'adopt-approved-version', stage: 'committed',
+        sourceId: id, versionId, assetId: asset.id }).then(() => true, () => false);
+      json(response, 201, recorded ? asset : { ...asset, reconciliationRequired: true });
     } else if (request.method === 'GET' && url.pathname === '/api/projects') {
       json(response, 200, await projectStore.list());
     } else if (request.method === 'POST' && url.pathname === '/api/projects') {
@@ -1090,18 +1164,52 @@ export async function handleApi(request, response, url) {
     } else if (request.method === 'POST' && /^\/api\/jobs\/[a-f0-9-]+\/cancel$/.test(url.pathname)) {
       const job = await readJob(url.pathname.split('/')[3]); if (!job) throw new Error('Không tìm thấy tác vụ.');
       if (job.state === 'running') { job.message = 'Đang hủy tác vụ…'; job.controller.abort(); } json(response, 200, describe(job));
-    } else if (request.method === 'GET' && /^\/api\/jobs\/[a-f0-9-]+\/album\/(audio|video|preview|qc)$/.test(url.pathname)) {
+    } else if (request.method === 'POST' && /^\/api\/jobs\/[a-f0-9-]+\/album\/discard-work$/.test(url.pathname)) {
+      const id = url.pathname.split('/')[3];
+      const job = await readJob(id);
+      const value = await bodyJson(request);
+      if (value.confirm !== true || activeJob === id || job?.type !== 'album-render'
+        || !['interrupted', 'reconciliation_required'].includes(job.state)) {
+        throw Object.assign(new Error('Only inactive interrupted album staging can be discarded.'), { status: 409 });
+      }
+      const work = path.join(jobsRoot, id, 'work');
+      await guardWorkspacePath(dataRoot, work);
+      await audit({ actor: 'local-ui', jobId: id, operation: 'discard-album-staging-authorized' });
+      await rm(work, { recursive: true, force: true });
+      json(response, 200, { id, state: job.state, staging: 'discarded' });
+    } else if (request.method === 'POST' && /^\/api\/jobs\/[a-f0-9-]+\/album\/approve$/.test(url.pathname)) {
+      const id = url.pathname.split('/')[3];
+      const job = await readJob(id);
+      const value = await bodyJson(request);
+      if (value.confirm !== true || job?.type !== 'album-render' || job.state !== 'done') {
+        throw Object.assign(new Error('Explicit approval of a completed album job is required.'), { status: 409 });
+      }
+      const { approval, finalUrl } = await radioApproval(id, job, true);
+      json(response, 200, { approval, finalUrl });
+    } else if (request.method === 'GET' && /^\/api\/jobs\/[a-f0-9-]+\/album\/(audio|video|preview|qc|final)$/.test(url.pathname)) {
       const [, , , id, , output] = url.pathname.split('/');
       const job = await readJob(id);
       if (job?.type !== 'album-render' || job.state !== 'done') throw Object.assign(new Error('Album output unavailable.'), { status: 404 });
       const extension = job.result.extension;
-      if (output === 'video' || output === 'preview') {
+      if (output === 'final') {
+        const { audio } = await radioApproval(id, job, false);
+        response.setHeader('Content-Disposition', `attachment; filename="radio-approved.${extension}"`);
+        await serveSourceAudio(request, response, audio, `audio/${extension}`);
+      } else if (output === 'video' || output === 'preview') {
         if (!(output === 'video' ? job.result.videoUrl : job.result.videoPreviewUrl)) throw Object.assign(new Error('Album video unavailable.'), { status: 404 });
         await serveSourceAudio(request, response, path.join(jobsRoot, id, output === 'video' ? 'album.mp4' : 'preview.mp4'), 'video/mp4');
       } else if (output === 'audio') {
         await serveSourceAudio(request, response, path.join(jobsRoot, id, `album.${extension}`), `audio/${extension}`);
       } else {
-        json(response, 200, job.result.report);
+        const report = job.result.report;
+        if (!report.radio) json(response, 200, report);
+        else {
+          const approval = await radioApproval(id, job, false).then(result => result.approval, error => {
+            if (error.status === 409) return null;
+            throw error;
+          });
+          json(response, 200, approval ? { ...report, radio: { ...report.radio, approvalState: 'approved', approval } } : report);
+        }
       }
       return true;
     } else if (request.method === 'GET' && /^\/api\/jobs\/[a-f0-9-]+\/difference\.wav$/.test(url.pathname)) {

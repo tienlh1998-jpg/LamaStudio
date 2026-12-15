@@ -3,7 +3,9 @@ import { mkdir, readFile, rename, rm, stat } from 'node:fs/promises';
 import { finished } from 'node:stream/promises';
 import path from 'node:path';
 import { parentPort, workerData } from 'node:worker_threads';
-import * as ort from 'onnxruntime-node';
+import { onnxRuntime } from './optional-onnx.mjs';
+
+const ort = onnxRuntime();
 
 const SAMPLE_RATE = 44100;
 const CHUNK = 343980; // 7.8 s at 44.1 kHz.

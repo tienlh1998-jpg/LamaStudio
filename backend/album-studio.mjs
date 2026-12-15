@@ -1,5 +1,5 @@
 import { compileEffect, normalizeSteps } from './effect-registry.mjs';
-import { audioInputArgs } from './audio-format.mjs';
+import { audioInputArgs, audioOutputArgs } from './audio-format.mjs';
 import { copyFile, mkdir, readFile, readdir, rm, stat, statfs, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
@@ -7,7 +7,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { atomicJson } from './project-store.mjs';
 import { masterAudio, masterFormat } from './audio-master.mjs';
-import { quickMetrics } from './source-tools.mjs';
+import { audioMetadata, quickMetrics } from './source-tools.mjs';
 import { guardWorkspacePath } from './mcp-service.mjs';
 
 const UUID = z.string().regex(/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/);
@@ -294,7 +294,7 @@ export async function renderAlbum({ album, scope, workDir, outputPath, format, e
   await runFFmpeg([...args, '-filter_complex_threads', '1', '-filter_complex', filter.join(';'), '-map', `[${mix}]`,
     '-c:a', ...cleanEncoding.codec, '-metadata', `album=${album.title}`, '-metadata', `artist=${album.artist}`,
     '-f', cleanEncoding.extension, clean], signal, { progressStart: 65, progressEnd: 89, duration: chapters.at(-1).end, onProgress: progress });
-  let radioQc;
+  let qc, radioReport;
   if (config) {
     const chain = radioSteps.filter(step => step.enabled).map(compileEffect);
     let inputPath = clean;
@@ -303,22 +303,52 @@ export async function renderAlbum({ album, scope, workDir, outputPath, format, e
       await runFFmpeg(['-n', ...audioInputArgs(clean), '-map', '0:a:0', '-af', chain.join(','),
         '-c:a', 'pcm_f32le', '-rf64', 'auto', '-f', 'wav', inputPath], signal);
     }
-    radioQc = await masterAudio({ inputPath, outputPath, targetLufs: config.targetLufs, truePeak: config.truePeak, format, signal });
+    const initial = path.join(workDir, `radio-initial.${encoding.extension}`);
+    const source = await quickMetrics(inputPath, signal);
+    const encode = (input, output, db) => runFFmpeg(['-n', ...audioInputArgs(input), '-map', '0:a:0',
+      ...(db === undefined ? [] : ['-af', `volume=${db}dB:precision=double`]), ...audioOutputArgs(format), output], signal);
+    const measurable = Number.isFinite(source.lufs) && source.lufs > -69;
+    const diagnostic = measurable ? await masterAudio({ inputPath, outputPath: initial,
+      targetLufs: config.targetLufs, truePeak: config.truePeak, format, signal }) : null;
+    if (!measurable) await encode(inputPath, initial);
+    const baseline = await quickMetrics(initial, signal);
+    const within = metrics => Number.isFinite(metrics.lufs) && Number.isFinite(metrics.truePeakDb)
+      && Math.abs(metrics.lufs - config.targetLufs) <= .5 && metrics.truePeakDb <= config.truePeak;
+    const gainDb = Number((config.targetLufs - baseline.lufs).toFixed(3));
+    let chosen = initial;
+    qc = baseline;
+    const meetsTarget = within(baseline);
+    let correction = { status: meetsTarget ? 'unnecessary' : 'skipped',
+      reason: meetsTarget ? null : !measurable || !Number.isFinite(baseline.lufs) || !Number.isFinite(baseline.truePeakDb)
+        ? 'No usable loudness or true-peak measurement.'
+        : 'Linear correction would exceed 2 dB or the true-peak headroom.' };
+    if (measurable && !within(baseline) && Number.isFinite(baseline.lufs) && Number.isFinite(baseline.truePeakDb)
+        && Math.abs(gainDb) <= 2 && baseline.truePeakDb + gainDb <= config.truePeak - .1) {
+      const candidate = path.join(workDir, `radio-corrected.${encoding.extension}`);
+      await encode(initial, candidate, gainDb);
+      const candidateQc = await quickMetrics(candidate, signal);
+      const layout = await audioMetadata(candidate, signal);
+      const accepted = within(candidateQc) && candidateQc.frames === chapters.at(-1).endFrame
+        && layout.sampleRate === rate && layout.channels === 2;
+      correction = { status: accepted ? 'applied' : 'rejected', gainDb, candidate: candidateQc,
+        reason: accepted ? null : 'Candidate failed encoded audio QC or changed frame count/layout.' };
+      if (accepted) { chosen = candidate; qc = candidateQc; }
+    }
+    const layout = await audioMetadata(chosen, signal);
+    const valid = within(qc) && qc.frames === chapters.at(-1).endFrame && layout.sampleRate === rate && layout.channels === 2;
+    radioReport = { ...config, steps: radioSteps, filterDiagnostic: diagnostic, baseline, correction,
+      independentCheck: { ...qc, ...layout, method: 'FFmpeg ebur128, encoded output native decode', withinTarget: valid },
+      approvalState: 'audition', validation: valid ? 'TECHNICAL_PASS' : 'TECHNICAL_BLOCK' };
+    signal.throwIfAborted();
+    await copyFile(chosen, outputPath, constants.COPYFILE_EXCL);
+  } else {
+    qc = await quickMetrics(outputPath, signal);
   }
-  const qc = await quickMetrics(outputPath, signal);
   const duration = chapters.at(-1).end;
   if (qc.duration === null || Math.abs(qc.duration - duration) > .02) throw fail(422, 'Album duration differs from its chapter timeline.');
   signal.throwIfAborted();
-  const independentCheck = config ? {
-    withinTarget: qc.lufs !== null && qc.truePeakDb !== null &&
-      Math.abs(qc.lufs - config.targetLufs) <= .5 && qc.truePeakDb <= config.truePeak,
-    lufs: qc.lufs,
-    truePeakDb: qc.truePeakDb
-  } : null;
   return { albumId: album.id, revision: album.revision, format, edition, chapters, qc,
-    ...(config ? { radio: { ...config, steps: radioSteps, qc: radioQc, independentCheck,
-      approvalState: 'audition',
-      validation: radioQc.withinTarget && independentCheck.withinTarget ? 'TECHNICAL_PASS' : 'TECHNICAL_BLOCK' } } : {}),
+    ...(radioReport ? { radio: radioReport } : {}),
     timelineFrames: chapters.at(-1).endFrame, sampleRate: rate,
     tracks: staged.map(({ id, title, frames, before, after, targetLufs }) => ({ id, title, frames, before, after, targetLufs })) };
 }

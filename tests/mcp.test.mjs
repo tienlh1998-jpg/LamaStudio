@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
@@ -147,6 +147,31 @@ test('stdio tools use the running audio service and enforce scope, approval and 
   assert.deepEqual(radio.result.report.videoPreview, { start: 10, end: 13 });
   assert.equal((await fetch(origin + radio.result.videoPreviewUrl)).headers.get('content-type'), 'video/mp4');
   assert.equal((await fetch(origin + radio.result.audioUrl)).headers.get('content-type'), 'audio/flac');
+  assert.equal(radio.result.report.radio.validation, 'TECHNICAL_PASS');
+  const final = `${origin}/api/jobs/${albumJob.id}/album/final`;
+  const approveRadio = () => fetch(`${origin}/api/jobs/${albumJob.id}/album/approve`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirm: true })
+  });
+  assert.equal((await fetch(final)).status, 409);
+  const auditFile = path.join(root, 'audit', 'operations.jsonl');
+  await rename(auditFile, auditFile + '.backup');
+  await mkdir(auditFile);
+  try {
+    assert.equal((await approveRadio()).ok, false);
+    assert.equal((await fetch(final)).status, 409);
+  } finally {
+    await rm(auditFile, { recursive: true });
+    await rename(auditFile + '.backup', auditFile);
+  }
+  const radioApproval = await approveRadio();
+  assert.equal(radioApproval.status, 200, await radioApproval.clone().text());
+  const { approval } = await radioApproval.json();
+  const approvedQc = await fetch(origin + radio.result.reportUrl).then(response => response.json());
+  assert.equal(approvedQc.radio.approvalState, 'approved');
+  assert.equal(approvedQc.radio.approval.sha256, approval.sha256);
+  const finalResponse = await fetch(final);
+  assert.equal(finalResponse.status, 200);
+  assert.equal(createHash('sha256').update(Buffer.from(await finalResponse.arrayBuffer())).digest('hex'), approval.sha256);
   const secondLock = await fetch(`${origin}/api/albums/${album.id}/lock`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ revision: locked.revision, sourceId: source.id, sourceRevision: approved.revision, versionId })
@@ -177,6 +202,51 @@ test('stdio tools use the running audio service and enforce scope, approval and 
   }
   const interruptedArgs = { albumId: album.id, revision: pair.revision, format: 'wav24', edition: 'clean',
     video: true, requestId: randomUUID() };
+  const failedTerminal = (await value('render_album', { ...interruptedArgs, requestId: randomUUID() })).job;
+  const jobRecord = path.join(root, 'job-lifecycle', `${failedTerminal.id}.json`);
+  await rename(jobRecord, jobRecord + '.backup');
+  await mkdir(jobRecord);
+  const uncommitted = await wait(failedTerminal.id);
+  assert.equal(uncommitted.state, 'reconciliation_required');
+  assert.equal(uncommitted.result, undefined);
+  assert.equal((await fetch(`${origin}/api/jobs/${failedTerminal.id}/album/audio`)).status, 404);
+  await rm(jobRecord, { recursive: true });
+  await rename(jobRecord + '.backup', jobRecord);
+  const incomplete = path.join(root, 'jobs', failedTerminal.id, 'work');
+  const quarantined = path.join(root, 'jobs', failedTerminal.id, 'album.wav');
+  const quarantinedHash = createHash('sha256').update(await readFile(quarantined)).digest('hex');
+  await mkdir(incomplete);
+  await writeFile(path.join(incomplete, 'partial.tmp'), 'incomplete QA staging');
+  const discarded = await fetch(`${origin}/api/jobs/${failedTerminal.id}/album/discard-work`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirm: true })
+  });
+  assert.equal(discarded.status, 200);
+  await assert.rejects(readFile(path.join(incomplete, 'partial.tmp')), { code: 'ENOENT' });
+  assert.equal(createHash('sha256').update(await readFile(quarantined)).digest('hex'), quarantinedHash);
+  const scopeDirectory = path.join(root, 'audit', 'job-scope');
+  const lifecycle = path.join(root, 'job-lifecycle');
+  const existingJobs = new Set(await readdir(lifecycle));
+  const missingScopeArgs = { ...interruptedArgs, video: false, requestId: randomUUID() };
+  await rename(scopeDirectory, scopeDirectory + '.backup');
+  await writeFile(scopeDirectory, 'QA scope storage unavailable');
+  try {
+    assert.equal((await call('render_album', missingScopeArgs)).structuredContent.code, 'UNAVAILABLE');
+  } finally {
+    await rm(scopeDirectory);
+    await rename(scopeDirectory + '.backup', scopeDirectory);
+  }
+  const newJobs = (await readdir(lifecycle)).filter(file => file.endsWith('.json') && !existingJobs.has(file));
+  assert.equal(newJobs.length, 1);
+  const missingScopeId = path.basename(newJobs[0], '.json');
+  const missingScopeJob = await fetch(`${origin}/api/jobs/${missingScopeId}`).then(response => response.json());
+  assert.equal(missingScopeJob.state, 'reconciliation_required');
+  assert.equal((await call('render_album', missingScopeArgs)).structuredContent.code, 'CONFLICT');
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const health = await fetch(origin + '/api/health').then(response => response.json());
+    if (!health.activeJob) break;
+    await delay(50);
+  }
+  assert.equal((await fetch(`${origin}/api/jobs/${missingScopeId}/album/audio`)).status, 404);
   const interrupted = (await value('render_album', interruptedArgs)).job;
   assert.equal(interrupted.state, 'running');
   const audit = (await readFile(path.join(root, 'audit', 'operations.jsonl'), 'utf8')).trim().split(/\r?\n/).map(JSON.parse);
@@ -215,6 +285,7 @@ test('stdio tools use the running audio service and enforce scope, approval and 
     assert.equal((await fetch(origin + `/api/jobs/${interrupted.id}/album/audio`)).status, 404);
     const retrieved = await newClient.callTool({ name: 'get_job_result', arguments: { jobId: albumJob.id } });
     assert.equal(retrieved.structuredContent.job.state, 'done');
+    assert.equal((await fetch(final)).status, 200);
     assert.equal((await note().then(response => response.json())).note, 'Independent QA');
     assert.equal((await note({ mono: false }).then(response => response.json())).note, '');
     assert.equal((await note({ revision: pair.revision - 1 })).status, 409);

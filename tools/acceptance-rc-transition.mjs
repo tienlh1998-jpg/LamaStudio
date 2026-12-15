@@ -153,8 +153,17 @@ try {
   await page.locator('[data-draft-remove]').click();
   await page.waitForFunction(() => document.querySelector('[data-album-render]')?.disabled === false);
   assert.deepEqual((await albums.read(album.id)).draftTracks, []);
+  await page.locator('[data-album-edition]').selectOption('radio');
+  await page.locator('[data-album-render]').click();
+  await page.locator('[data-radio-approve]').waitFor();
+  const audition = await page.getByRole('link', { name: 'Tải bản nghe thử' }).getAttribute('href');
+  assert.equal((await page.request.get(origin + audition.replace('/audio', '/final'))).status(), 409);
+  await page.locator('[data-radio-approve]').click();
+  const final = await page.getByRole('link', { name: 'Tải Radio Edition đã duyệt' }).getAttribute('href');
+  assert.equal((await page.request.get(origin + final)).status(), 200);
   assert.deepEqual(problems, []);
   console.log('PASS: Edge locked and draft transitions; 240000 frames per draft clip, gap 24000 frames, mono/A-B, notes across browser contexts, byte-identical track download and draft export guard.');
+  console.log('PASS: Edge Radio audition, final blocked before explicit approval, final byte stream available after approval.');
 } finally {
   await browser?.close();
   child.kill();

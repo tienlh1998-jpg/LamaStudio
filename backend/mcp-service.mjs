@@ -35,7 +35,7 @@ const scope = name => new Set(String(process.env[name] || '').split(',').map(val
   .filter(value => assetId.safeParse(value).success));
 
 export function createMcpService({ dataRoot, sourceStore, projectStore, referenceStore, startAnalysis,
-  startVersion, startDifference, albumStore, startAlbum, findJob, describeJob, processingStatus, adopt, approvalRequests, log }) {
+  startVersion, startDifference, albumStore, startAlbum, findJob, describeJob, reconcileJob, processingStatus, adopt, approvalRequests, log }) {
   const sources = scope('LUMA_MCP_SOURCE_IDS');
   const projects = scope('LUMA_MCP_PROJECT_IDS');
   const albums = scope('LUMA_MCP_ALBUM_IDS');
@@ -70,12 +70,18 @@ export function createMcpService({ dataRoot, sourceStore, projectStore, referenc
       if (error.status) throw error;
       throw failure(503, 'The request journal is unavailable. Processing was not started by this call.');
     }
-    const output = await invoke(name, args);
+    try { await log({ actor: 'local-mcp', tool: name, stage: 'request-recorded', input: args }); }
+    catch { throw failure(503, 'The audit intent could not be recorded. Processing was not started by this call.'); }
+    let output;
     try {
+      output = await invoke(name, args);
+      await recordOutcome(name, args, output);
       await writeFile(temporary, JSON.stringify({ fingerprint, state: 'returned', output }), { flag: 'wx', flush: true });
       await rename(temporary, file);
-    } catch {
+    } catch (error) {
       await rm(temporary, { force: true }).catch(() => {});
+      if (output?.job?.id) await reconcileJob(output.job.id).catch(() => {});
+      if (error.status && !output) throw error;
       throw failure(503, 'Processing was called but the result could not be recorded. Reconcile the workspace before retrying.');
     }
     return output;
@@ -140,13 +146,14 @@ export function createMcpService({ dataRoot, sourceStore, projectStore, referenc
   const ownerFile = id => path.join(owners, `${id}.json`);
   const register = async (value, args) => {
     const filename = ownerFile(value.id);
-    await guardWorkspacePath(dataRoot, filename);
     try {
+      await guardWorkspacePath(dataRoot, filename);
       await mkdir(owners, { recursive: true });
       await writeFile(filename, JSON.stringify({ scopeKey, sourceId: args.sourceId ?? null,
         albumId: args.albumId ?? null, revision: args.revision ?? null, requestId: args.requestId ?? null }),
       { flag: 'wx', flush: true });
     } catch {
+      await reconcileJob(value.id).catch(() => {});
       throw failure(503, 'The job started but its MCP scope could not be recorded. Reconcile via the local application.');
     }
     return { job: value };
@@ -267,6 +274,11 @@ export function createMcpService({ dataRoot, sourceStore, projectStore, referenc
     return register(await startAnalysis(record.id, args), args);
   }
 
+  const recordOutcome = (name, args, output) => log({ actor: 'local-mcp', tool: name, status: 200,
+    sourceId: args.sourceId, jobId: output.job?.id, input: args, decision: output.plan?.decision, evidence: output.plan?.evidence,
+    result: { job: output.job?.state, versionId: output.job?.result?.version?.id ?? output.versionId,
+      assetId: output.asset?.id, reportId: output.job?.result?.reportId, approved: output.approved } });
+
   return async function handle(header, body) {
     let name;
     const configured = process.env.LUMA_MCP_TOKEN || '';
@@ -293,11 +305,14 @@ export function createMcpService({ dataRoot, sourceStore, projectStore, referenc
         } else if (entry.fingerprint !== fingerprint) throw failure(409, 'Request ID already exists with different arguments.');
         try { output = await entry.pending; }
         finally { if (requests.get(requestId) === entry) requests.delete(requestId); }
-      } else output = await invoke(name, args);
-      await log({ actor: 'local-mcp', tool: name, status: 200, sourceId: args.sourceId, jobId: output.job?.id,
-        input: args, decision: output.plan?.decision, evidence: output.plan?.evidence,
-        result: { job: output.job?.state, versionId: output.job?.result?.version?.id ?? output.versionId, assetId: output.asset?.id,
-          reportId: output.job?.result?.reportId, approved: output.approved } }).catch(error => console.error('Audit write failed:', error.code));
+      } else {
+        output = await invoke(name, args);
+        try { await recordOutcome(name, args, output); }
+        catch {
+          if (output?.job?.id) await reconcileJob(output.job.id).catch(() => {});
+          throw failure(503, 'Audit is unavailable. Check the local workspace before repeating this operation.');
+        }
+      }
       return { status: 200, output };
     } catch (error) {
       const status = codes[error.status] ? error.status : 500;

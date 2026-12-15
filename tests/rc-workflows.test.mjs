@@ -76,14 +76,50 @@ test('TEST-LAMA-006/007/008: locked clean dynamics and separately measured Radio
   assert.equal(radio.radio.steps[0].type, 'highpass');
   assert.ok(Math.abs(clean.tracks[0].after.lufs - clean.tracks[1].after.lufs - 5) <= .2);
   const verified = await quickMetrics(radioPath, signal);
-  assert.equal(radio.radio.qc.withinTarget, true);
+  assert.equal(radio.radio.filterDiagnostic.normalization, 'linear');
+  assert.equal(radio.radio.correction.status, 'applied');
   assert.equal(radio.radio.approvalState, 'audition');
-  assert.equal(radio.radio.validation, radio.radio.independentCheck.withinTarget ? 'TECHNICAL_PASS' : 'TECHNICAL_BLOCK');
+  assert.equal(radio.radio.validation, 'TECHNICAL_PASS');
+  assert.ok(Math.abs(verified.lufs + 16) <= .5);
   assert.ok(verified.truePeakDb <= -1.5);
-  assert.deepEqual(radio.radio.independentCheck, {
-    withinTarget: Math.abs(verified.lufs + 16) <= .5 && verified.truePeakDb <= -1.5,
-    lufs: verified.lufs,
-    truePeakDb: verified.truePeakDb
-  });
+  assert.equal(radio.radio.independentCheck.frames, 480000);
+  assert.equal(radio.radio.independentCheck.channels, 2);
+  assert.equal(radio.radio.independentCheck.sampleRate, 48000);
   t.diagnostic(JSON.stringify(radio.radio));
+});
+
+test('Radio rejects unmeasurable silence and holds the peak ceiling on a transient fixture', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'lama-radio-gates-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const signal = new AbortController().signal;
+  for (const [name, filter] of [
+    ['silence', 'anullsrc=r=44100:cl=mono:d=10'],
+    ['impulse', 'aevalsrc=0.12*sin(2*PI*440*t)+if(eq(n\\,220000)\\,0.93\\,0):s=44100:d=10']
+  ]) {
+    const source = path.join(root, `${name}.wav`);
+    await runFFmpeg(['-f', 'lavfi', '-i', filter, '-c:a', 'pcm_s24le', source], signal);
+    const original = await readFile(source);
+    const album = { id: name, revision: 1, title: name, artist: 'Fixture',
+      tracks: [{ id: name, title: name, targetLufs: null, crossfade: 0, gap: 0, fadeIn: 0, fadeOut: 0 }] };
+    const outputPath = path.join(root, `${name}-radio.wav`);
+    const { radio, qc } = await renderAlbum({ album, scope: { dataRoot: root, audio: () => source }, outputPath,
+      workDir: path.join(root, `${name}-work`), edition: 'radio', format: 'wav24', signal, runFFmpeg, progress() {} });
+    assert.deepEqual(await readFile(source), original);
+    assert.equal(qc.frames, 480000);
+    assert.equal(radio.independentCheck.channels, 2);
+    assert.equal(radio.independentCheck.sampleRate, 48000);
+    assert.equal(radio.approvalState, 'audition');
+    if (name === 'silence') {
+      assert.equal(radio.validation, 'TECHNICAL_BLOCK');
+      assert.equal(radio.correction.status, 'skipped');
+      assert.equal(radio.filterDiagnostic, null);
+    } else {
+      assert.ok(radio.baseline.truePeakDb >= -2, JSON.stringify(radio));
+      assert.ok(qc.truePeakDb <= -1.5 || radio.validation === 'TECHNICAL_BLOCK');
+      if (radio.correction.status === 'applied') {
+        assert.ok(radio.baseline.truePeakDb + radio.correction.gainDb <= -1.6);
+      }
+    }
+    t.diagnostic(JSON.stringify({ name, qc, radio }));
+  }
 });

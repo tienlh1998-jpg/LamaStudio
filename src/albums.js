@@ -219,6 +219,7 @@ export async function renderAlbums({ app, sidebar, toast, isActive }) {
         const locked = await send(endpoints('/lock'), { revision: album.revision, sourceRevision: source.revision,
           sourceId: source.id, versionId: source.approvedVersionId });
         store(locked);
+        if (locked.reconciliationRequired) toast('Album đã cập nhật. Kiểm tra nhật ký trước khi thao tác tiếp.');
       } else {
         const format = panel.querySelector('[data-album-format]').value;
         const edition = panel.querySelector('[data-album-edition]').value;
@@ -249,14 +250,23 @@ export async function renderAlbums({ app, sidebar, toast, isActive }) {
         const { report, audioUrl, reportUrl, videoUrl, videoPreviewUrl, extension } = job.result;
         panel.querySelector('[data-album-result]').innerHTML = `<h2>${edition === 'radio' ? 'Radio Edition · Bản nghe thử' : 'Clean Master'}</h2>
           <p>${fixed(report.qc.lufs, ' LUFS')} · ${fixed(report.qc.truePeakDb, ' dBTP')} · ${time(report.qc.duration)}</p>
-          ${report.radio && (!report.radio.qc.withinTarget || !report.radio.independentCheck.withinTarget)
+          ${report.radio && report.radio.validation !== 'TECHNICAL_PASS'
             ? '<p role="status">QC Radio Edition chưa đạt mục tiêu ở ít nhất một phép đo. Xem báo cáo trước khi duyệt.</p>' : ''}
           <audio controls preload="metadata" src="${escape(audioUrl)}"></audio>
           <p><a class="button quiet" download="${report.radio ? 'radio-audition' : 'album'}.${escape(extension)}" href="${escape(audioUrl)}">${report.radio ? 'Tải bản nghe thử' : 'Tải audio'}</a>
           <a class="button quiet" download="album-qc.json" href="${escape(reportUrl)}">Tải chapters và QC</a>
+          ${report.radio?.validation === 'TECHNICAL_PASS' ? '<button type="button" class="button quiet" data-radio-approve>Duyệt Radio Edition</button>' : ''}
           ${videoUrl ? `<a class="button quiet" download="album.mp4" href="${escape(videoUrl)}">Tải MP4 đầy đủ</a>` : ''}
           ${videoPreviewUrl ? `<a class="button quiet" download="album-preview.mp4" href="${escape(videoPreviewUrl)}">Tải preview MP4</a>` : ''}</p>
           <ol>${report.chapters.map((item, index) => `<li><button class="button quiet small" data-chapter="${item.start}">${time(item.start)} · ${escape(item.title)}</button>${index ? `<button class="button quiet small" data-chapter="${item.start}" data-transition>Nghe chuyển đoạn</button>` : ''}</li>`).join('')}</ol>`;
+        const approval = panel.querySelector('[data-radio-approve]');
+        if (approval) approval.onclick = async () => {
+          approval.disabled = true;
+          try {
+            const { finalUrl } = await send(`/api/jobs/${job.id}/album/approve`, { confirm: true });
+            approval.outerHTML = `<a class="button quiet" href="${escape(finalUrl)}">Tải Radio Edition đã duyệt</a>`;
+          } catch (error) { toast(error.message); approval.disabled = false; }
+        };
       }
     } catch (error) { toast(error.message); }
     finally { button.disabled = false; }

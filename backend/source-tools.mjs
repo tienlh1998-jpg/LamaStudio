@@ -143,7 +143,8 @@ export async function quickMetrics(inputPath, signal, rawPcm) {
   const overall = stderr.lastIndexOf('Overall') >= 0 ? stderr.slice(stderr.lastIndexOf('Overall')) : stderr;
   const peakDb = number(/Peak level dB:\s*(-?[\d.]+|-inf)/g, overall);
   const rmsDb = number(/RMS level dB:\s*(-?[\d.]+|-inf)/g, overall);
-  return { lufs: truePeakDb === null ? null : lufs, truePeakDb, crestDb: peakDb !== null && rmsDb !== null ? peakDb - rmsDb : null, duration };
+  const frames = number(/Number of samples:\s*(\d+)/g, overall);
+  return { lufs: truePeakDb === null ? null : lufs, truePeakDb, crestDb: peakDb !== null && rmsDb !== null ? peakDb - rmsDb : null, duration, frames };
 }
 
 export async function adoptVersion({ versionPath, mediaRoot, name }) {

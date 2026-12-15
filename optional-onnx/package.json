@@ -1,0 +1,8 @@
+{
+  "name": "lamastudio-optional-onnx",
+  "version": "0.4.0-dev",
+  "private": true,
+  "dependencies": {
+    "onnxruntime-node": "1.23.2"
+  }
+}

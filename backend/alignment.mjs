@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { parentPort, workerData, isMainThread } from 'node:worker_threads';
-import * as ort from 'onnxruntime-node';
+import { onnxRuntime } from './optional-onnx.mjs';
 
 const MAX_ALIGNMENT_BYTES = 512 * 1024 * 1024;
 
@@ -92,7 +92,9 @@ export function forcedAlignment(rows, times, tokens) {
 }
 
 export function availableProviders() {
-  const available = ort.listSupportedBackends().filter(provider => provider.bundled).map(provider => provider.name);
+  let available;
+  try { available = onnxRuntime().listSupportedBackends().filter(provider => provider.bundled).map(provider => provider.name); }
+  catch { return []; }
   return available.includes('dml') ? ['auto', 'dml', 'cpu'] : ['auto', 'cpu'];
 }
 
@@ -100,6 +102,7 @@ export async function align(options, progress = () => {}) {
   const requested = options.provider || 'auto';
   if (!['auto', 'dml', 'cpu'].includes(requested)) throw new Error('Bộ xử lý không hợp lệ.');
   const providers = availableProviders();
+  if (!providers.length) throw new Error('Optional ONNX runtime unavailable.');
   if (requested === 'dml' && !providers.includes('dml')) throw new Error('Bản runtime trên máy này chưa có GPU DirectML. Hãy chọn CPU hoặc Tự động.');
   const selected = requested === 'auto' ? providers.includes('dml') ? 'dml' : 'cpu' : requested;
   try { return await alignWithProvider({ ...options, provider: selected }, progress); }
@@ -112,6 +115,7 @@ export async function align(options, progress = () => {}) {
 }
 
 async function alignWithProvider({ modelPath, tokenizerPath, pcmPath, lines, provider }, progress) {
+  const ort = onnxRuntime();
   const pieces = readTokenizer(await readFile(tokenizerPath));
   const { tokens, words } = prepareTranscript(lines, pieces);
   const buffer = await readFile(pcmPath);
