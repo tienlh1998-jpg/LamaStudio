@@ -76,3 +76,44 @@ Open http://127.0.0.1:4173. If a write spans job, request, scope or audit record
 Run npm run check and node tools/acceptance-local-capabilities.mjs. Edge used the real default backend and a synthetic take/project/album. The test observed no model job submission from the default UI, verified HTTP rejection of direct align and vocal QC, and exercised access to manual timing, source DSP, Radio selection and Export. Alternate health responses exercised the missing-model and optional-unverified states without invoking ONNX. Prior Radio render and approval evidence at cd9dcab still applies. This checkpoint did not rerun the full DSP suite or enable a model.
 
 Production album JSON and locked Track 04 WAV retained the SHA-256 values above. Internal release verdict remains BLOCKED.
+
+## Core implementation checkpoint after a89ee57
+
+Implementation d55a7a7fd17218bfd45c3f9fb5415faa2221d62a. The active verdict remains **INTERNAL RELEASE CANDIDATE BLOCKED**. The [active blocker register](RELEASE_BLOCKERS.md) replaces earlier intermediate blocker descriptions. Optional ONNX and model workflows still have a separate NOT VERIFIED result. Manual timing, karaoke render, analysis, mastering and album delivery remain core.
+
+### Core reliability and recovery
+
+The project/source/album primary rename is the publication point. A failed primary rename cannot put a new uncommitted revision in the recovery copy. A source deletion that cannot refresh the recovery copy retains WAV bytes. Tests cover both branches, reopening with a new store, recovering a damaged primary, checking the snapshot checksum, and preserving damaged metadata. Album Studio opens a checksummed snapshot read-only, requires explicit restore before editing or rendering, and validates its locked audio references. Windows uses an OS-owned named pipe for the canonical workspace to reject the second writer and release ownership after process exit. Locked audio, take uploads, version renders and delivery files flush before publishing metadata or terminal status.
+
+MCP and UI use the same services. The stdio harness checks invalid/missing token, scope, revision, cancellation and cleanup, denied unapproved adopt/export, interrupted or completed jobs after restart, durable request replay, and recorded asset/track IDs at adopt/lock intent. It traverses actual tonal plan, validation, safety, preview, render, delta, manual approval and verified download. It also analyzes a locked version end-to-end and checks the album comparison profile reads measured full-file data. The locally generated karaoke MP4 download remains byte-identical after server restart. An explicit approval for an earlier Radio revision remains bound to its bytes and is now marked stale in QC when the album revision changes.
+
+Remaining core blocker: separate files still carry committed source/album state, asset inventory, request outcomes and audit records. Fault injection demonstrates individual recovery paths and fail-closed job publication. It does not establish automatic recovery for compounded filesystem failures. Qualify the cross-record commit/rollback design in a disposable fault-test workspace before release. A boot-time rollback or a simultaneous loss of primary and backup cannot be validated by corrupting production files.
+
+### Full-browser album and technical QC
+
+| QA output | Duration | 1777 Hz cue position | Format |
+| --- | --- | --- | --- |
+| Continuous WAV | 1850.000 s | 1847.2 s | 48 kHz stereo, signed 24-bit PCM, 88,800,000 frames |
+| Full MP4 | 1850.000 s | 1847.2 s | 1920×1080 H.264 at 24 fps, 48 kHz stereo AAC |
+| Region MP4 | 5.000 s, album 1845–1850 s | 2.2 s | 1920×1080 H.264 and stereo AAC |
+
+Both MP4 streams start at zero and their durations match. Full decoded WAV measured −23.7 LUFS, −14.7 dBTP, LRA 0.1 LU, RMS −25.97 dBFS and displayed DC offset 0.000000. Ten input hashes were unchanged. The timed render stage was 184.388 seconds. A process sample during encoding recorded FFmpeg peak working set around 652 MiB and Node around 126 MiB up to the observation. It is not the whole-run memory maximum. Karaoke and shorts regressions decoded at 1.000 s and 0.666667 s. [Cue and hashes](evidence/core-d55a7a7/long-cue.json) · [Album QC](evidence/core-d55a7a7/long-album-qc.json) · [MP4 streams](evidence/core-d55a7a7/album.mp4.probe.json) · [WAV measurements](evidence/core-d55a7a7/long-wav-meters.txt) · [Resource snapshot](evidence/core-d55a7a7/resource-sample.json)
+
+Edge also checked Escape and focus return, draft take/version selection and pre-render playback, stale listening notes, Radio explicit approval and album recovery. Clean install with the optional capability disabled and FFmpeg on PATH passed its smoke test. The default audit returned zero advisories. Simulated insufficient disk preflight returns 429 with no output. In-flight disk exhaustion and severe pressure under repeated cancellations still need qualification on a disposable volume.
+
+### Reproduce and safety evidence
+
+```powershell
+npm ci
+npm run check
+npm test
+node --test tests/write-recovery.test.mjs tests/rc-workflows.test.mjs tests/mcp.test.mjs
+node tools/acceptance-local-capabilities.mjs
+node tools/acceptance-rc-transition.mjs
+node tools/acceptance-album-ui.mjs exports/rc-qa/independent-long --long
+npm audit --omit=dev
+```
+
+Windows with Node 24.21.0, FFmpeg/FFprobe 9.0.2 and Edge. [Automated regression](evidence/core-d55a7a7/product-checkpoint.log) · [Targeted recovery and MCP](evidence/core-d55a7a7/product-target-verified.log) · [Browser recovery and mastering](evidence/core-d55a7a7/product-checkpoint-edge.log) · [Clean smoke](evidence/core-d55a7a7/product-clean-smoke.log) · [Default audit](evidence/core-d55a7a7/default-audit.json)
+
+Production album JSON SHA-256 AEC33EDFB74974908DD600BE841F68A2F203F414BEE3394112E93CEFE03EC134 and Track 04 WAV SHA-256 04A26AE09FD97D4C7CD17B7F4710EAEC0D7A34246286B4195EF3771BC326592A matched before and after. Track 04 remains version b7b2e138-9d02-43dc-a2f8-9ddb46eda795. Production audio and artistic decisions were outside the QA runs.

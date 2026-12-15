@@ -1,0 +1,84 @@
+npm notice run minh-am-studio@0.4.0-dev test
+npm notice run node --test tests/*.test.mjs
+✔ TEST-LAMA-003: decoded fixtures traverse backend analysis and advisor routes (11402.9066ms)
+ℹ clean-pcm: NO_PROCESSING_REQUIRED; job f57d90c4-b589-4f20-abe0-65731f9559fc, report 309163cd-23f1-4ffd-8058-f88d352ef565
+ℹ silence: INSUFFICIENT_EVIDENCE; job f3e2418f-d3e8-4db0-a0b5-af3a021aeca8, report e3286fb3-321b-4042-b797-470e9fad8535
+ℹ stable-tone: TRIAL_RECOMMENDED; job a670cf47-2a69-4709-a753-09b57558a101, report 7d9088c7-413a-4d62-881e-35f4f8e46f0c
+ℹ harmonic-content: LISTENING_REVIEW_REQUIRED; job 02589e74-6230-4f05-b117-0e8c7264357a, report acc76d62-3dd8-4452-9897-918a76a08660
+ℹ quiet-only: INSUFFICIENT_EVIDENCE; job 9ad7667c-8b59-4352-a204-b31e6929086a, report 22354701-63c0-4b07-83f7-c6ee0e3d41e0
+ℹ dc-offset: PROCESSING_RECOMMENDED; job ec1283a7-3ff5-4951-a404-d1db0b21c981, report b3c8e75d-e862-4577-ba50-01446d77c71f
+ℹ hard-clip: MANUAL_INTERVENTION_REQUIRED; job fc58880c-8f53-491b-8018-3da4d914e3a1, report dc333146-7fa0-4c40-9a0e-f7e8598e4227
+ℹ stereo-imbalance: LISTENING_REVIEW_REQUIRED; job 8e1a2456-f98d-4be5-bc67-9f1d489086e3, report 0b3f1706-91e8-4840-ab19-15d4568f7c40
+ℹ quiet-program: LISTENING_REVIEW_REQUIRED; job a0ffdc7d-fbde-49fb-bb2a-c892c27444af, report 7ec8e228-37f6-47fd-bacf-b6a9be9a11b1
+ℹ headroom: LISTENING_REVIEW_REQUIRED; job 69ee1d2c-1325-4eac-b2d4-8936006561e7, report ec01f6c5-2090-4595-b855-ebbbbf2089ee
+ℹ bright-mix: LISTENING_REVIEW_REQUIRED; job c6d13ae0-6fef-481a-8654-2ab1dae7d486, report ee52c9c3-6b33-40bf-8b04-1b93330a1d63
+ℹ dc-and-balance: PROCESSING_RECOMMENDED; job 3ec67b9a-8bab-4110-90b4-3378cfeb02f8, report 48d4911f-1017-47ff-a7cb-06c7141c650a
+✔ album timeline validates crossfades and computes chapter frames (2.5145ms)
+✔ streams a ten-track 30-minute album with sample-derived chapter times (23234.9144ms)
+✔ renders 1080p album video with reactive audio and chapter titles (600.2489ms)
+✔ mastering measures and renders the entire long mono input without changing its hash (27324.1319ms)
+✔ analysis identifies separate full-file and sampled coverage beyond 600 seconds (2426.0958ms)
+✔ mastering preserves stereo and publishes no file on cancellation or silence (782.1724ms)
+✔ mastering encodes each requested format and refuses to replace an existing output (1825.9388ms)
+✔ region report uses source coordinates and excludes signal outside the selected interval (428.0424ms)
+▶ each effect renders a stereo fixture with its registered defaults
+  ✔ gain (170.6889ms)
+  ✔ highpass (179.9521ms)
+  ✔ lowpass (170.4043ms)
+  ✔ parametricEq (165.4239ms)
+  ✔ precisionTonalRepair (264.8392ms)
+  ✔ lowShelf (169.1845ms)
+  ✔ highShelf (171.5886ms)
+  ✔ notch (166.7714ms)
+  ✔ dehum (182.737ms)
+  ✔ declick (203.6973ms)
+  ✔ deesser (161.7152ms)
+  ✔ compressor (152.2796ms)
+  ✔ limiter (164.3022ms)
+  ✔ stereoBalance (223.8318ms)
+  ✔ stereoWidth (236.2352ms)
+  ✔ denoise (173.6001ms)
+  ✔ deharsh (161.8566ms)
+  ✔ matchEq (393.253ms)
+  ✔ loudnorm (439.4164ms)
+✔ each effect renders a stereo fixture with its registered defaults (4339.3083ms)
+✔ invalid parameters and unsupported schema versions fail validation (0.6005ms)
+✔ de-hum attenuates mains hum while retaining the fixture tone (433.0158ms)
+✔ regional gain preserves the dry samples and duration outside a tapered edit (497.7989ms)
+✔ stdio tools use the running audio service and enforce scope, approval and revisions (20639.6353ms)
+✔ workspace path validation rejects traversal and Windows directory junctions (8.4771ms)
+✔ precision EQ preserves the normal EQ bound and models stable Q=200 across rates (11.7417ms)
+✔ bounded tonal scan reaches the end and leaves harmonic origin unknown (552.4339ms)
+✔ silence, broadband noise and a drifting tone produce no persistent component (594.4215ms)
+✔ precision region keeps the dry exterior and the difference monitor preserves frame count (933.3381ms)
+✔ TEST-LAMA-004: order, bypass, cancellation and immutable source (995.1008ms)
+✔ draft roster stays separate from version locks and guards rendering (80.2289ms)
+✔ TEST-LAMA-006/007/008: locked clean dynamics and separately measured Radio Edition (3754.214ms)
+ℹ {"targetLufs":-16,"truePeak":-1.5,"steps":[{"type":"highpass","schemaVersion":1,"enabled":true,"frequency":30,"q":1}],"filterDiagnostic":{"sampleRate":48000,"effectiveTargetLufs":-16,"deviation":{"lufs":-0.019999999999999574,"truePeak":-10.88},"withinTarget":true,"filename":"radio-initial.flac","targetLufs":-16,"truePeak":-1.5,"normalization":"linear","before":{"lufs":-24.12,"truePeak":-20.5,"lra":5},"after":{"lufs":-16.02,"truePeak":-12.38,"lra":5}},"baseline":{"lufs":-15.4,"truePeakDb":-12.4,"crestDb":5.374605000000001,"duration":10,"frames":480000},"correction":{"status":"applied","gainDb":-0.6,"candidate":{"lufs":-16,"truePeakDb":-13,"crestDb":5.3746079999999985,"duration":10,"frames":480000},"reason":null},"independentCheck":{"lufs":-16,"truePeakDb":-13,"crestDb":5.3746079999999985,"duration":10,"frames":480000,"sampleRate":48000,"channels":2,"method":"FFmpeg ebur128, encoded output native decode","withinTarget":true},"approvalState":"audition","validation":"TECHNICAL_PASS"}
+✔ Radio rejects unmeasurable silence and holds the peak ceiling on a transient fixture (3213.9586ms)
+ℹ {"name":"silence","qc":{"lufs":null,"truePeakDb":null,"crestDb":null,"duration":10,"frames":480000},"radio":{"targetLufs":-16,"truePeak":-1.5,"steps":[],"filterDiagnostic":null,"baseline":{"lufs":null,"truePeakDb":null,"crestDb":null,"duration":10,"frames":480000},"correction":{"status":"skipped","reason":"No usable loudness or true-peak measurement."},"independentCheck":{"lufs":null,"truePeakDb":null,"crestDb":null,"duration":10,"frames":480000,"sampleRate":48000,"channels":2,"method":"FFmpeg ebur128, encoded output native decode","withinTarget":false},"approvalState":"audition","validation":"TECHNICAL_BLOCK"}}
+ℹ {"name":"impulse","qc":{"lufs":-16,"truePeakDb":-1.6,"crestDb":16.22158,"duration":10,"frames":480000},"radio":{"targetLufs":-16,"truePeak":-1.5,"steps":[],"filterDiagnostic":{"sampleRate":48000,"effectiveTargetLufs":-16,"deviation":{"lufs":-0.05999999999999872,"truePeak":-0.1100000000000001},"withinTarget":true,"filename":"radio-initial.wav","targetLufs":-16,"truePeak":-1.5,"normalization":"dynamic","before":{"lufs":-22.15,"truePeak":-3.63,"lra":0},"after":{"lufs":-16.06,"truePeak":-1.61,"lra":0}},"baseline":{"lufs":-16,"truePeakDb":-1.6,"crestDb":16.22158,"duration":10,"frames":480000},"correction":{"status":"unnecessary","reason":null},"independentCheck":{"lufs":-16,"truePeakDb":-1.6,"crestDb":16.22158,"duration":10,"frames":480000,"sampleRate":48000,"channels":2,"method":"FFmpeg ebur128, encoded output native decode","withinTarget":true},"approvalState":"audition","validation":"TECHNICAL_PASS"}}
+✔ media cleanup protects every asset role retained by a project backup (92.7827ms)
+✔ unreadable project backup blocks media deletion (25.8638ms)
+✔ shorts remain video after restart and survive audio-only cleanup (29.1315ms)
+✔ running short is preserved by video cleanup (8.1312ms)
+✔ source metadata recovers latest saved revision and preserves damaged metadata (89.1374ms)
+✔ source without a valid recovery snapshot stays visible as a warning (62.1448ms)
+✔ source recovery snapshot does not resurrect a deleted take (56.0767ms)
+✔ recovery snapshot checksum detects modified metadata (30.4903ms)
+✔ zero denoise produces unchanged PCM samples instead of failing FFmpeg (339.5293ms)
+✔ very small nonzero denoise strength uses a supported filter parameter (0.7148ms)
+✔ source repair reduces targeted frequencies and leaves a zero-strength version unchanged (853.1018ms)
+✔ failed source publication cannot advance the recovery snapshot (65.7795ms)
+Source committed; recovery snapshot refresh failed: ca0e77f1-a821-44dd-b07d-29987c44ac09 EPERM
+✔ source removal preserves WAV bytes when the recovery snapshot cannot commit (91.5888ms)
+✔ failed project publication keeps the last committed recovery revision (38.545ms)
+✔ album snapshot allows explicit recovery and preserves the damaged record (76.0731ms)
+ℹ tests 57
+ℹ suites 0
+ℹ pass 57
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 32919.051

@@ -1,0 +1,107 @@
+Input #0, wav, from 'exports/rc-qa/product-long-cue/album.wav':
+  Metadata:
+    album           : Acceptance cue album
+    encoder         : Lavf63.1.102
+  Duration: 00:30:50.00, bitrate: 2304 kb/s
+  Stream #0:0: Audio: pcm_s24le ([1][0][0][0] / 0x0001), 48000 Hz, stereo, s32 (24 bit), 2304 kb/s
+Stream mapping:
+  Stream #0:0 -> #0:0 (pcm_s24le (native) -> pcm_s16le (native))
+Press [q] to stop, [?] for help
+Output #0, null, to 'pipe:':
+  Metadata:
+    album           : Acceptance cue album
+    encoder         : Lavf63.1.102
+  Stream #0:0: Audio: pcm_s16le, 48000 Hz, stereo, s16, 1536 kb/s
+    Metadata:
+      encoder         : Lavc63.1.102 pcm_s16le
+[Parsed_ebur128_0 @ 0000017fc1985740] Summary:
+
+  Integrated loudness:
+    I:         -23.7 LUFS
+    Threshold: -33.7 LUFS
+
+  Loudness range:
+    LRA:         0.1 LU
+    Threshold: -43.7 LUFS
+    LRA low:   -23.7 LUFS
+    LRA high:  -23.6 LUFS
+
+  True peak:
+    Peak:      -14.7 dBFS
+[Parsed_astats_1 @ 0000017fc1985840] Channel: 1
+[Parsed_astats_1 @ 0000017fc1985840] DC offset: 0.000000
+[Parsed_astats_1 @ 0000017fc1985840] Min level: -0.184151
+[Parsed_astats_1 @ 0000017fc1985840] Max level: 0.184020
+[Parsed_astats_1 @ 0000017fc1985840] Min difference: 0.000000
+[Parsed_astats_1 @ 0000017fc1985840] Max difference: 0.030457
+[Parsed_astats_1 @ 0000017fc1985840] Mean difference: 0.002487
+[Parsed_astats_1 @ 0000017fc1985840] RMS difference: 0.002831
+[Parsed_astats_1 @ 0000017fc1985840] Peak level dB: -14.696538
+[Parsed_astats_1 @ 0000017fc1985840] RMS level dB: -25.968558
+[Parsed_astats_1 @ 0000017fc1985840] RMS peak dB: -20.867405
+[Parsed_astats_1 @ 0000017fc1985840] RMS through dB: -27.840784
+[Parsed_astats_1 @ 0000017fc1985840] Crest factor: 3.661011
+[Parsed_astats_1 @ 0000017fc1985840] Flat factor: 0.000000
+[Parsed_astats_1 @ 0000017fc1985840] Peak count: 3
+[Parsed_astats_1 @ 0000017fc1985840] Abs Peak count: 2
+[Parsed_astats_1 @ 0000017fc1985840] Noise floor dB: -22.210414
+[Parsed_astats_1 @ 0000017fc1985840] Noise floor count: 4425600
+[Parsed_astats_1 @ 0000017fc1985840] Entropy: 0.709189
+[Parsed_astats_1 @ 0000017fc1985840] Bit depth: 21/24/24/24
+[Parsed_astats_1 @ 0000017fc1985840] Dynamic range: 117.756660
+[Parsed_astats_1 @ 0000017fc1985840] Zero crossings: 1559068
+[Parsed_astats_1 @ 0000017fc1985840] Zero crossings rate: 0.017557
+[Parsed_astats_1 @ 0000017fc1985840] Number of NaNs: 0
+[Parsed_astats_1 @ 0000017fc1985840] Number of Infs: 0
+[Parsed_astats_1 @ 0000017fc1985840] Number of denormals: 0
+[Parsed_astats_1 @ 0000017fc1985840] Channel: 2
+[Parsed_astats_1 @ 0000017fc1985840] DC offset: 0.000000
+[Parsed_astats_1 @ 0000017fc1985840] Min level: -0.184151
+[Parsed_astats_1 @ 0000017fc1985840] Max level: 0.184020
+[Parsed_astats_1 @ 0000017fc1985840] Min difference: 0.000000
+[Parsed_astats_1 @ 0000017fc1985840] Max difference: 0.030457
+[Parsed_astats_1 @ 0000017fc1985840] Mean difference: 0.002487
+[Parsed_astats_1 @ 0000017fc1985840] RMS difference: 0.002831
+[Parsed_astats_1 @ 0000017fc1985840] Peak level dB: -14.696538
+[Parsed_astats_1 @ 0000017fc1985840] RMS level dB: -25.968558
+[Parsed_astats_1 @ 0000017fc1985840] RMS peak dB: -20.867405
+[Parsed_astats_1 @ 0000017fc1985840] RMS through dB: -27.840784
+[Parsed_astats_1 @ 0000017fc1985840] Crest factor: 3.661011
+[Parsed_astats_1 @ 0000017fc1985840] Flat factor: 0.000000
+[Parsed_astats_1 @ 0000017fc1985840] Peak count: 3
+[Parsed_astats_1 @ 0000017fc1985840] Abs Peak count: 2
+[Parsed_astats_1 @ 0000017fc1985840] Noise floor dB: -22.210414
+[Parsed_astats_1 @ 0000017fc1985840] Noise floor count: 4425600
+[Parsed_astats_1 @ 0000017fc1985840] Entropy: 0.709189
+[Parsed_astats_1 @ 0000017fc1985840] Bit depth: 21/24/24/24
+[Parsed_astats_1 @ 0000017fc1985840] Dynamic range: 117.756660
+[Parsed_astats_1 @ 0000017fc1985840] Zero crossings: 1559068
+[Parsed_astats_1 @ 0000017fc1985840] Zero crossings rate: 0.017557
+[Parsed_astats_1 @ 0000017fc1985840] Number of NaNs: 0
+[Parsed_astats_1 @ 0000017fc1985840] Number of Infs: 0
+[Parsed_astats_1 @ 0000017fc1985840] Number of denormals: 0
+[Parsed_astats_1 @ 0000017fc1985840] Overall
+[Parsed_astats_1 @ 0000017fc1985840] DC offset: 0.000000
+[Parsed_astats_1 @ 0000017fc1985840] Min level: -0.184151
+[Parsed_astats_1 @ 0000017fc1985840] Max level: 0.184020
+[Parsed_astats_1 @ 0000017fc1985840] Min difference: 0.000000
+[Parsed_astats_1 @ 0000017fc1985840] Max difference: 0.030457
+[Parsed_astats_1 @ 0000017fc1985840] Mean difference: 0.002487
+[Parsed_astats_1 @ 0000017fc1985840] RMS difference: 0.002831
+[Parsed_astats_1 @ 0000017fc1985840] Peak level dB: -14.696538
+[Parsed_astats_1 @ 0000017fc1985840] RMS level dB: -25.968558
+[Parsed_astats_1 @ 0000017fc1985840] RMS peak dB: -20.867405
+[Parsed_astats_1 @ 0000017fc1985840] RMS through dB: -27.840784
+[Parsed_astats_1 @ 0000017fc1985840] Flat factor: 0.000000
+[Parsed_astats_1 @ 0000017fc1985840] Peak count: 3.000000
+[Parsed_astats_1 @ 0000017fc1985840] Abs Peak count: 2.000000
+[Parsed_astats_1 @ 0000017fc1985840] Noise floor dB: -22.210414
+[Parsed_astats_1 @ 0000017fc1985840] Noise floor count: 4425600.000000
+[Parsed_astats_1 @ 0000017fc1985840] Entropy: 0.709189
+[Parsed_astats_1 @ 0000017fc1985840] Bit depth: 21/24/24/24
+[Parsed_astats_1 @ 0000017fc1985840] Number of samples: 88800000
+[Parsed_astats_1 @ 0000017fc1985840] Number of NaNs: 0.000000
+[Parsed_astats_1 @ 0000017fc1985840] Number of Infs: 0.000000
+[Parsed_astats_1 @ 0000017fc1985840] Number of denormals: 0.000000
+[out#0/null @ 0000017fc198f200] video:0KiB audio:346875KiB subtitle:0KiB other streams:0KiB global headers:0KiB muxing overhead: unknown
+size=N/A time=00:30:50.00 bitrate=N/A speed= 300x elapsed=0:00:06.17

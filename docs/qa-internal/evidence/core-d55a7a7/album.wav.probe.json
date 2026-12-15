@@ -1,0 +1,22 @@
+{
+    "programs": [
+
+    ],
+    "stream_groups": [
+
+    ],
+    "streams": [
+        {
+            "codec_name": "pcm_s24le",
+            "codec_type": "audio",
+            "sample_rate": "48000",
+            "channels": 2,
+            "channel_layout": "stereo",
+            "avg_frame_rate": "0/0",
+            "time_base": "1/48000",
+            "duration_ts": 88800000,
+            "duration": "1850.000000",
+            "bits_per_raw_sample": "24"
+        }
+    ]
+}

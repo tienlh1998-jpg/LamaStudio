@@ -1,0 +1,22 @@
+✔ stdio tools use the running audio service and enforce scope, approval and revisions (30557.6719ms)
+✔ workspace path validation rejects traversal and Windows directory junctions (12.6108ms)
+✔ TEST-LAMA-004: order, bypass, cancellation and immutable source (717.9541ms)
+✔ draft roster stays separate from version locks and guards rendering (56.914ms)
+✔ TEST-LAMA-006/007/008: locked clean dynamics and separately measured Radio Edition (2665.8546ms)
+ℹ {"targetLufs":-16,"truePeak":-1.5,"steps":[{"type":"highpass","schemaVersion":1,"enabled":true,"frequency":30,"q":1}],"filterDiagnostic":{"sampleRate":48000,"effectiveTargetLufs":-16,"deviation":{"lufs":-0.019999999999999574,"truePeak":-10.88},"withinTarget":true,"filename":"radio-initial.flac","targetLufs":-16,"truePeak":-1.5,"normalization":"linear","before":{"lufs":-24.12,"truePeak":-20.5,"lra":5},"after":{"lufs":-16.02,"truePeak":-12.38,"lra":5}},"baseline":{"lufs":-15.4,"truePeakDb":-12.4,"crestDb":5.374605000000001,"duration":10,"frames":480000},"correction":{"status":"applied","gainDb":-0.6,"candidate":{"lufs":-16,"truePeakDb":-13,"crestDb":5.3746079999999985,"duration":10,"frames":480000},"reason":null},"independentCheck":{"lufs":-16,"truePeakDb":-13,"crestDb":5.3746079999999985,"duration":10,"frames":480000,"sampleRate":48000,"channels":2,"method":"FFmpeg ebur128, encoded output native decode","withinTarget":true},"approvalState":"audition","validation":"TECHNICAL_PASS"}
+✔ Radio rejects unmeasurable silence and holds the peak ceiling on a transient fixture (4307.5617ms)
+ℹ {"name":"silence","qc":{"lufs":null,"truePeakDb":null,"crestDb":null,"duration":10,"frames":480000},"radio":{"targetLufs":-16,"truePeak":-1.5,"steps":[],"filterDiagnostic":null,"baseline":{"lufs":null,"truePeakDb":null,"crestDb":null,"duration":10,"frames":480000},"correction":{"status":"skipped","reason":"No usable loudness or true-peak measurement."},"independentCheck":{"lufs":null,"truePeakDb":null,"crestDb":null,"duration":10,"frames":480000,"sampleRate":48000,"channels":2,"method":"FFmpeg ebur128, encoded output native decode","withinTarget":false},"approvalState":"audition","validation":"TECHNICAL_BLOCK"}}
+ℹ {"name":"impulse","qc":{"lufs":-16,"truePeakDb":-1.6,"crestDb":16.22158,"duration":10,"frames":480000},"radio":{"targetLufs":-16,"truePeak":-1.5,"steps":[],"filterDiagnostic":{"sampleRate":48000,"effectiveTargetLufs":-16,"deviation":{"lufs":-0.05999999999999872,"truePeak":-0.1100000000000001},"withinTarget":true,"filename":"radio-initial.wav","targetLufs":-16,"truePeak":-1.5,"normalization":"dynamic","before":{"lufs":-22.15,"truePeak":-3.63,"lra":0},"after":{"lufs":-16.06,"truePeak":-1.61,"lra":0}},"baseline":{"lufs":-16,"truePeakDb":-1.6,"crestDb":16.22158,"duration":10,"frames":480000},"correction":{"status":"unnecessary","reason":null},"independentCheck":{"lufs":-16,"truePeakDb":-1.6,"crestDb":16.22158,"duration":10,"frames":480000,"sampleRate":48000,"channels":2,"method":"FFmpeg ebur128, encoded output native decode","withinTarget":true},"approvalState":"audition","validation":"TECHNICAL_PASS"}}
+✔ failed source publication cannot advance the recovery snapshot (38.6203ms)
+Source committed; recovery snapshot refresh failed: d65a47f9-0ae8-44fe-a937-4378398ac9be EPERM
+✔ source removal preserves WAV bytes when the recovery snapshot cannot commit (56.4304ms)
+✔ failed project publication keeps the last committed recovery revision (26.0276ms)
+✔ album snapshot allows explicit recovery and preserves the damaged record (49.3106ms)
+ℹ tests 10
+ℹ suites 0
+ℹ pass 10
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 31488.4215
