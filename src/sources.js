@@ -1,4 +1,4 @@
-import { effectLabel, showEffectChain } from './effect-chain.js';
+import { effectLabel, effectPresetKey, showEffectChain } from './effect-chain.js';
 import { api, uploadMedia, performJob } from './workflow.js';
 import { icon, escape, time, storageSize } from './ui-format.js';
 
@@ -53,12 +53,13 @@ export async function renderSourcesPage(ctx) {
   try { payload = await api('/api/sources'); }
   catch (error) { ctx.app.innerHTML = shell(ctx.sidebar, `<header class="page-header"><div class="breadcrumb">Workspace <span>/</span> Nguồn nhạc</div></header><div class="sources-empty"><h2>Chưa mở được Nguồn nhạc</h2><p>${escape(error.message)}</p></div>`); return; }
   const sources = payload.sources || [];
-  ctx.app.innerHTML = shell(ctx.sidebar, `<header class="page-header"><div class="breadcrumb">Workspace <span>/</span> Nguồn nhạc</div><div class="source-header-buttons"><button class="button quiet" data-reference-manager>${icon('layers')} Hồ sơ tham chiếu</button><button class="button primary" data-sources-new>${icon('plus')} Bộ take mới</button></div></header><div class="sources-heading"><div class="eyebrow">SOURCE WORKSPACE · LOCAL</div><h1>Chọn bản nhạc<br><em>trước khi dựng hình.</em></h1><p class="muted">Gom các take Suno, nghe so sánh, đo chất lượng, xử lý và duyệt một master. File gốc không bao giờ bị ghi đè.</p></div><div class="sources-grid" id="sources-grid">${sources.length ? sources.map(source => `<article class="source-card"><div class="source-card-top"><span class="quick-icon mint">${icon('music')}</span><div><h3>${escape(source.title)}</h3><p>${escape(source.artist || 'Chưa có nghệ sĩ')}</p></div></div><div class="source-card-badges"><span class="chip">${source.takeCount} take</span><span class="chip">${source.versionCount} version</span>${source.approvedVersionId ? '<span class="chip source-master">Đã duyệt master</span>' : ''}</div><div class="source-card-meta"><span>${labelDate(source.updatedAt)}</span><span>${storageSize(source.size || 0)}</span></div><div class="source-card-actions"><button class="button primary small" data-source-open="${escape(source.id)}">Mở bộ take</button><button class="icon-button source-delete" data-source-delete="${escape(source.id)}" aria-label="Xóa ${escape(source.title)}">${icon('trash')}</button></div></article>`).join('') : `<div class="sources-empty"><span class="quick-icon mint">${icon('music')}</span><h2>Chưa có bộ take nào</h2><p>Tạo bộ take → thả 2–8 bản Suno vào → nghe so sánh → duyệt master.</p><button class="button primary" data-sources-new>${icon('plus')} Tạo bộ take đầu tiên</button></div>`}</div>`);
+  ctx.app.innerHTML = shell(ctx.sidebar, `<header class="page-header"><div class="breadcrumb">Workspace <span>/</span> Nguồn nhạc</div><div class="source-header-buttons"><button class="button quiet" data-sources-batch ${sources.length ? '' : 'disabled'}>Chạy preset theo lô</button><button class="button quiet" data-reference-manager>${icon('layers')} Hồ sơ tham chiếu</button><button class="button primary" data-sources-new>${icon('plus')} Bộ take mới</button></div></header><div class="sources-heading"><div class="eyebrow">SOURCE WORKSPACE · LOCAL</div><h1>Chọn bản nhạc<br><em>trước khi dựng hình.</em></h1><p class="muted">Gom các take Suno, nghe so sánh, đo chất lượng, xử lý và duyệt một master. File gốc không bao giờ bị ghi đè.</p></div><div class="sources-grid" id="sources-grid">${sources.length ? sources.map(source => `<article class="source-card"><div class="source-card-top"><span class="quick-icon mint">${icon('music')}</span><div><h3>${escape(source.title)}</h3><p>${escape(source.artist || 'Chưa có nghệ sĩ')}</p></div></div><div class="source-card-badges"><span class="chip">${source.takeCount} take</span><span class="chip">${source.versionCount} version</span>${source.approvedVersionId ? '<span class="chip source-master">Đã duyệt master</span>' : ''}</div><div class="source-card-meta"><span>${labelDate(source.updatedAt)}</span><span>${storageSize(source.size || 0)}</span></div><div class="source-card-actions"><button class="button primary small" data-source-open="${escape(source.id)}">Mở bộ take</button><button class="icon-button source-delete" data-source-delete="${escape(source.id)}" aria-label="Xóa ${escape(source.title)}">${icon('trash')}</button></div></article>`).join('') : `<div class="sources-empty"><span class="quick-icon mint">${icon('music')}</span><h2>Chưa có bộ take nào</h2><p>Tạo bộ take → thả 2–8 bản Suno vào → nghe so sánh → duyệt master.</p><button class="button primary" data-sources-new>${icon('plus')} Tạo bộ take đầu tiên</button></div>`}</div>`);
   const main = ctx.app.querySelector('.sources-page');
   const warnings = payload.warnings || [];
   const recovered = sources.filter(source => source.recovered);
   if (warnings.length || recovered.length) main.querySelector('.sources-grid').insertAdjacentHTML('beforebegin', `<div class="source-recovery-notice" role="status">${recovered.length ? `<p>${recovered.length} bộ take đang mở bằng bản dự phòng. Mở bộ take để khôi phục metadata.</p>` : ''}${warnings.map(warning => `<p><strong>Bộ take ${escape(warning.id.slice(0, 8))} cần kiểm tra:</strong> ${escape(warning.message)}</p>`).join('')}</div>`);
   main.addEventListener('click', async event => {
+    if (event.target.closest('[data-sources-batch]')) { batchPresetDialog(ctx, sources); return; }
     const newButton = event.target.closest('[data-sources-new]');
     if (newButton) { createSourceDialog(ctx); return; }
     if (event.target.closest('[data-reference-manager]')) { referenceProfilesDialog(ctx); return; }
@@ -77,6 +78,46 @@ export async function renderSourcesPage(ctx) {
       } catch (error) { ctx.toast(error.message); }
     }
   });
+}
+
+function batchPresetDialog(ctx, sources) {
+  let steps;
+  try { steps = JSON.parse(localStorage.getItem(effectPresetKey) || 'null'); } catch {}
+  if (!Array.isArray(steps) || !steps.length) { ctx.toast('Hãy lưu preset từ Chuỗi hiệu ứng trước.'); return; }
+  const dialog = ctx.modal(`<header><h2>Chạy preset theo lô</h2><button class="icon-button" data-close aria-label="Đóng">×</button></header>
+    <form data-batch-form><p>${steps.map(step => escape(stepLabel(step))).join(' → ')}</p>
+    <p>Mỗi bộ cần đúng một take chưa loại. Tác vụ tạo version mới để nghe và duyệt riêng.</p>
+    <div>${sources.map(source => `<label class="source-form-row"><input type="checkbox" name="source" value="${escape(source.id)}"> ${escape(source.title)}</label>`).join('')}</div>
+    <p data-batch-status role="status"></p><button class="button primary" type="submit">Tạo version theo lô</button></form>`);
+  const form = dialog.querySelector('form');
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const choices = new FormData(form).getAll('source');
+    const status = dialog.querySelector('[data-batch-status]');
+    if (!choices.length) { status.textContent = 'Chọn ít nhất một bộ take.'; return; }
+    const controls = [...dialog.querySelectorAll('button,input')];
+    controls.forEach(control => { control.disabled = true; });
+    let completed = 0;
+    try {
+      const records = await Promise.all(choices.map(id => api(`/api/sources/${id}`)));
+      const inputs = records.map(record => {
+        const active = record.takes.filter(take => !take.rejected);
+        if (active.length !== 1) throw new Error(`${record.title}: cần đúng một take chưa loại.`);
+        return { record, take: active[0] };
+      });
+      for (const { record, take } of inputs) {
+        const job = await performJob('source-version', {
+          endpoint: `/api/sources/${record.id}/versions`, takeId: take.id, revision: record.revision, steps,
+          title: `Đang xử lý ${completed + 1}/${inputs.length}: ${record.title}`
+        });
+        if (job?.state !== 'done') break;
+        completed++;
+        form.querySelector(`input[value="${record.id}"]`).checked = false;
+      }
+      status.textContent = `Đã tạo ${completed}/${choices.length} version.`;
+    } catch (error) { status.textContent = error.message; }
+    finally { controls.forEach(control => { control.disabled = false; }); }
+  };
 }
 
 function createSourceDialog(ctx) {

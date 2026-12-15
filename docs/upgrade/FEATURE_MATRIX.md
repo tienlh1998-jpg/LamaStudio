@@ -10,6 +10,7 @@
 | EXTEND | A/B and region processing | PASS for crop preview, synchronized position and tapered effect regions |
 | NEW | Rule-based and external AI coordination | PASS for rule-based/manual/agent workflows, DEFERRED for built-in LLM provider |
 | NEW | Local stdio MCP | PASS with opted-in scopes and manual approval |
+| EXTEND | Restoration preset batch | Sequential version jobs, per-source revision checks and separate approval |
 | NEW | Album Studio | PASS for locked tracks, audio, chapters, QC and 1080p fixture |
 | DEFERRED | Model-specific and artistic acceptance | BLOCKER pending source WAVs or model validation |
 | DEFERRED | Python, VST3, remote transport, 4K | DEFERRED |

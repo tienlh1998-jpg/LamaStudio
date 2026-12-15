@@ -60,7 +60,9 @@ export async function renderAlbums({ app, sidebar, toast, isActive }) {
       <div class="source-form-row">
       <label class="control-label">Phiên bản<select data-album-edition><option value="clean">Clean Master</option><option value="radio">Radio Edition · -16 LUFS</option></select></label>
       <label class="control-label">Định dạng<select data-album-format><option value="flac">FLAC 24-bit</option><option value="wav24">WAV 24-bit</option></select></label>
-      <label><input type="checkbox" data-album-video> Video 1080p</label><label class="control-label">Ảnh nền video<input type="file" accept="image/png,image/jpeg,image/webp" data-album-background></label>
+      <label><input type="checkbox" data-album-video> Video đầy đủ 1080p</label><label><input type="checkbox" data-album-preview> Preview MP4</label>
+      <label class="control-label">Preview từ (giây)<input type="number" min="0" step="0.01" value="0" data-album-preview-start></label>
+      <label class="control-label">Preview đến (giây)<input type="number" min="0.5" step="0.01" value="15" data-album-preview-end></label><label class="control-label">Ảnh nền video<input type="file" accept="image/png,image/jpeg,image/webp" data-album-background></label>
       <button class="button primary" data-album-render ${selected.tracks.length ? '' : 'disabled'}>Xuất album</button></div>
       <div data-album-result aria-live="polite"></div></section>`;
   }
@@ -143,22 +145,27 @@ export async function renderAlbums({ app, sidebar, toast, isActive }) {
         const video = panel.querySelector('[data-album-video]').checked;
         selected = album;
         records = records.map(record => record.id === album.id ? album : record);
-        const coverFile = video && panel.querySelector('[data-album-background]').files[0];
+        const videoPreview = panel.querySelector('[data-album-preview]').checked ? {
+          start: panel.querySelector('[data-album-preview-start]').valueAsNumber,
+          end: panel.querySelector('[data-album-preview-end]').valueAsNumber
+        } : undefined;
+        const coverFile = (video || videoPreview) && panel.querySelector('[data-album-background]').files[0];
         const cover = coverFile ? await uploadMedia(coverFile, { temporary: true }) : null;
         let job;
         try {
-          job = await performJob('album-render', { endpoint: endpoints('/render'), revision: album.revision, edition, format, video, backgroundAssetId: cover?.id });
+          job = await performJob('album-render', { endpoint: endpoints('/render'), revision: album.revision, edition, format, video, videoPreview, backgroundAssetId: cover?.id });
         } finally {
           if (cover) await api(`/api/media/${cover.id}`, { method: 'DELETE' }).catch(() => {});
         }
         if (job?.state !== 'done' || !isActive()) return;
-        const { report, audioUrl, reportUrl, videoUrl, extension } = job.result;
+        const { report, audioUrl, reportUrl, videoUrl, videoPreviewUrl, extension } = job.result;
         panel.querySelector('[data-album-result]').innerHTML = `<h2>${edition === 'radio' ? 'Radio Edition' : 'Clean Master'}</h2>
           <p>${fixed(report.qc.lufs, ' LUFS')} · ${fixed(report.qc.truePeakDb, ' dBTP')} · ${time(report.qc.duration)}</p>
           <audio controls preload="metadata" src="${escape(audioUrl)}"></audio>
           <p><a class="button quiet" download="album.${escape(extension)}" href="${escape(audioUrl)}">Tải audio</a>
           <a class="button quiet" download="album-qc.json" href="${escape(reportUrl)}">Tải chapters và QC</a>
-          ${videoUrl ? `<a class="button quiet" download="album.mp4" href="${escape(videoUrl)}">Tải MP4</a>` : ''}</p>
+          ${videoUrl ? `<a class="button quiet" download="album.mp4" href="${escape(videoUrl)}">Tải MP4 đầy đủ</a>` : ''}
+          ${videoPreviewUrl ? `<a class="button quiet" download="album-preview.mp4" href="${escape(videoPreviewUrl)}">Tải preview MP4</a>` : ''}</p>
           <ol>${report.chapters.map((item, index) => `<li><button class="button quiet small" data-chapter="${item.start}">${time(item.start)} · ${escape(item.title)}</button>${index ? `<button class="button quiet small" data-chapter="${item.start}" data-transition>Nghe chuyển đoạn</button>` : ''}</li>`).join('')}</ol>`;
       }
     } catch (error) { toast(error.message); }

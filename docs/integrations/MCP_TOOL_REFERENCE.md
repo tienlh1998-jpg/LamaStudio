@@ -21,8 +21,10 @@
 | request_version_approval / get_approval_status | sourceId, versionId | Yêu cầu người dùng duyệt và trạng thái |
 | adopt_approved_version | sourceId, versionId, revision, requestId | Asset trong kho media để dùng trong dự án |
 | list_albums / get_album | Rỗng / albumId | Album đã cấp quyền, thứ tự và các version khóa |
-| render_album | albumId, revision, format, edition, video tùy chọn | Job, chapters, QC và URL local |
+| render_album | albumId, revision, format, edition, video và videoPreview tùy chọn | Job, chapters, QC và URL local |
 
 Ví dụ vùng `{"start":12.5,"end":19.25}` tính theo giây trên source. Từng effect cũng nhận region tùy chọn, với chồng lấn 10 ms ở mỗi biên. Ví dụ bước `{"type":"dehum","frequency":50,"depth":6,"enabled":true,"schemaVersion":1}`. `format` album là `wav24` hoặc `flac`. `edition` là `clean` hoặc `radio`.
 
 Trong các tool có `requestId`, gửi cùng UUID khi thử lại cùng input. Dùng UUID mới sau khi sửa input. Việc lưu report hoặc version làm tăng source revision. Gọi lại `get_source` trước khi khởi tạo bước kế tiếp.
+
+Với render_album, `videoPreview: {start, end}` yêu cầu MP4 của khoảng 0,5–60 giây theo timeline album. Kết quả có `videoPreviewUrl`; `video: true` vẫn tạo MP4 đầy đủ riêng.

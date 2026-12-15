@@ -16,6 +16,8 @@ const parameterLabels = {
   profileId: 'Hồ sơ tham chiếu', q: 'Hệ số Q'
 };
 
+export const effectPresetKey = 'lama-effect-preset-v1';
+
 export function showEffectChain({ ctx, take, versions, effects, profiles, submit, analyze, advisor, escape }) {
   const dialog = ctx.modal(`<header><h2>Chuỗi hiệu ứng</h2><button class="icon-button" data-close aria-label="Đóng">×</button></header>
     <div class="source-process-form">
@@ -123,14 +125,13 @@ export function showEffectChain({ ctx, take, versions, effects, profiles, submit
     chain = structuredClone(versions.find(version => version.id === select('version').value)?.steps ?? []);
   });
   select('undo').onclick = () => { chain = history.pop(); render(); };
-  const presetKey = 'lama-effect-preset-v1';
   select('save').onclick = () => {
-    try { localStorage.setItem(presetKey, JSON.stringify(chain)); status.textContent = 'Đã lưu preset trên trình duyệt.'; }
+    try { localStorage.setItem(effectPresetKey, JSON.stringify(chain)); status.textContent = 'Đã lưu preset trên trình duyệt.'; }
     catch (error) { status.textContent = error.message; }
   };
   select('load').onclick = () => {
     try {
-      const saved = JSON.parse(localStorage.getItem(presetKey) || 'null');
+      const saved = JSON.parse(localStorage.getItem(effectPresetKey) || 'null');
       if (!Array.isArray(saved) || saved.length > 10 || saved.some(step => !registry.has(step?.type))) {
         status.textContent = 'Chưa có preset tương thích.';
         return;

@@ -212,9 +212,18 @@ function assTime(seconds) {
   return `${Math.floor(ticks / 360000)}:${pad(Math.floor(ticks / 6000) % 60)}:${pad(Math.floor(ticks / 100) % 60)}.${pad(ticks % 100)}`;
 }
 
-export async function renderAlbumVideo({ album, report, audioPath, workDir, outputPath, backgroundPath, signal, runFFmpeg, progress }) {
+export async function renderAlbumVideo({ album, report, audioPath, workDir, outputPath, backgroundPath, region, signal, runFFmpeg, progress }) {
   const safeText = value => String(value).replace(/[{}\\\r\n\x00-\x1f]/g, ' ');
-  const duration = report.chapters.at(-1).end;
+  const total = report.chapters.at(-1).end;
+  const start = region?.start ?? 0;
+  const end = region?.end ?? total;
+  if (end > total + .001) throw fail(400, 'Đoạn MP4 vượt thời lượng album.');
+  const duration = end - start;
+  const relativeChapters = report.chapters.flatMap((chapter, index) => {
+    const from = Math.max(start, chapter.start);
+    const to = Math.min(end, report.chapters[index + 1]?.start ?? total);
+    return to > from ? [{ ...chapter, from: from - start, to: to - start }] : [];
+  });
   const captions = [
     '[Script Info]', 'ScriptType: v4.00+', 'PlayResX: 1920', 'PlayResY: 1080',
     '[V4+ Styles]',
@@ -223,17 +232,17 @@ export async function renderAlbumVideo({ album, report, audioPath, workDir, outp
     'Style: Track,Arial,46,&H00F2E0AF,&H000000FF,&H00202116,&H00000000,0,0,0,0,100,100,0,0,1,1,0,2,160,160,160,1',
     '[Events]', 'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
     `Dialogue: 0,0:00:00.00,${assTime(duration)},Album,,0,0,0,,${safeText(album.title)}${album.artist ? ' — ' + safeText(album.artist) : ''}`,
-    ...report.chapters.map((chapter, index) => `Dialogue: 0,${assTime(chapter.start)},${assTime(report.chapters[index + 1]?.start ?? duration)},Track,,0,0,0,,${chapter.index} / ${report.chapters.length}    ${safeText(chapter.title)}`)
+    ...relativeChapters.map(chapter => `Dialogue: 0,${assTime(chapter.from)},${assTime(chapter.to)},Track,,0,0,0,,${chapter.index} / ${report.chapters.length}    ${safeText(chapter.title)}`)
   ];
   await writeFile(path.join(workDir, 'album.ass'), captions.join('\n'), { flag: 'wx' });
-  const waves = '[0:a]showwaves=s=1480x280:mode=line:colors=0xAFDCF2|0x9BE2BC:rate=24';
+  const waves = '[0:a]showwaves=s=1480x280:mode=line:colors=0xAFDCF2|0x9BE2BC:rate=24,setpts=PTS-STARTPTS';
   const graph = backgroundPath
     ? `${waves},format=rgba,colorkey=0x000000:0.04:0.12[waves];[1:v]scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,setsar=1,loop=loop=-1:size=1:start=0,setpts=N/(24*TB),eq=brightness=-0.18[cover];[cover][waves]overlay=x=220:y=400:shortest=1,ass=album.ass[video]`
     : `${waves},format=yuv420p,pad=1920:1080:220:400:color=0x151D29,ass=album.ass[video]`;
   const background = backgroundPath ? ['-protocol_whitelist', 'file', '-format_whitelist', 'png_pipe,jpeg_pipe,webp_pipe,image2', '-i', backgroundPath] : [];
-  await runFFmpeg(['-n', ...audioInputArgs(audioPath), ...background,
+  await runFFmpeg(['-n', ...(region ? ['-ss', String(start)] : []), ...audioInputArgs(audioPath), ...background,
     '-filter_complex', graph,
-    '-map', '[video]', '-map', '0:a:0', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21',
+    '-map', '[video]', '-map', '0:a:0', '-t', String(duration), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21',
     '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-f', 'mp4', outputPath],
   signal, { cwd: workDir, duration, progressStart: 90, progressEnd: 99, onProgress: progress });
 }

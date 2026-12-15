@@ -121,10 +121,12 @@ test('stdio tools use the running audio service and enforce scope, approval and 
   const locked = await lockedResponse.json();
   assert.equal(lockedResponse.status, 201, JSON.stringify(locked));
   assert.equal((await value('get_album', { albumId: album.id })).album.tracks[0].versionId, versionId);
-  const { job: albumJob } = await value('render_album', { albumId: album.id, revision: locked.revision, format: 'flac', edition: 'radio' });
+  const { job: albumJob } = await value('render_album', { albumId: album.id, revision: locked.revision, format: 'flac', edition: 'radio', videoPreview: { start: 10, end: 13 } });
   const radio = await wait(albumJob.id);
   assert.equal(radio.state, 'done', JSON.stringify(radio));
   assert.equal(radio.result.report.chapters.length, 1);
+  assert.deepEqual(radio.result.report.videoPreview, { start: 10, end: 13 });
+  assert.equal((await fetch(origin + radio.result.videoPreviewUrl)).headers.get('content-type'), 'video/mp4');
   assert.equal((await fetch(origin + radio.result.audioUrl)).headers.get('content-type'), 'audio/flac');
 });
 

@@ -10,9 +10,14 @@ The upgrade retains the native Node HTTP app, existing audio and video services,
 - The rule-based advisor consumes a saved report. It exposes evidence and a proposed effect for detected mains-frequency hum, with a keep-original default. An external AI agent can consume the same reports and render custom validated chains through MCP.
 - Album Studio locks copies of approved versions, supports track order, per-track targets, fade, gap and crossfade, and renders WAV or FLAC. The album policy explicitly stages 48 kHz stereo audio. Clean Master keeps per-track dynamics unless targets are requested. Radio Edition masters a separate float Clean mix toward -16 LUFS. Chapter timing uses staged sample frames and is checked against encoded audio duration. The UI can audition exact transition points from the rendered album. Album video provides an optional image, 1080p waveform, album title and chapter-specific now-playing text.
 
+- Continuation after cf11ef9 adds a batch command in Nguồn nhạc. Save the auditioned chain as a preset, then select one or more sources with exactly one eligible take each. The command runs the existing revision-checked version job for each source and stops on the first failure or cancellation. Each result requires separate approval.
+- Album Studio can export a full MP4 and a separate 0.5–60 second MP4 preview from the same verified album audio. Preview offsets use the album timeline, with chapter captions rebased to clip time. The video renderer rebases waveform timestamps and caps the output at the verified audio duration.
+
 ## Verification
 
 `npm run check` passed and `npm test` passed 43/43 with Node 24.21.0 and FFmpeg 9.0.2. The bundled binary was absent on this host, so the application exercised its PATH fallback. Edge browser smoke covered region spectrogram, effect preview/A-B, version approval, album lock and FLAC plus MP4 output. A separate karaoke/short fixture exercised the original renderer. The ONNX Add graph executed correctly on CPU and DirectML, confirmed by per-provider profiler records. The 10-track FLAC test produced 30 minutes 21.5 seconds and ran in about 45 seconds with the other test suites active. A separate short sample exercised the album video renderer. See [Release readiness](RELEASE_READINESS.md) for items awaiting validation.
+
+The [ten-WAV UI acceptance](ACCEPTANCE_UI.md) verified batch restoration, per-source approval, album locks, source checksums, a full WAV and MP4 of 665 seconds, and a five-second preview starting at 11:00. All three outputs contain the 1777 Hz cue at the expected offset. Karaoke and shorts also decoded successfully after this run.
 
 ## Dependencies, security and storage
 

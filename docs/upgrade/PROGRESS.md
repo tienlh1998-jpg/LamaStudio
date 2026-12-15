@@ -6,3 +6,7 @@
 - Integrated MCP using the official SDK and a token-authenticated localhost bridge over the same application services. Added scopes, tool schemas, revision checks, retry IDs and independent approval.
 - Added manual, rule-based and external-agent workflows. Built the album workspace, locked snapshots, long streaming render, sample-based chapters, separate Clean and Radio processing, and optional 1080p audio-reactive video.
 - Verified browser workflows and the prior karaoke/shorts path with fixtures. The synthetic ONNX Add graph passed on CPU and DirectML. Omni CTC, HT-Demucs and production listening require assets that were not available.
+
+- Added sequential batch rendering of a saved restoration preset across explicitly selected sources. Existing approval and album locks remain independent.
+- Added selectable MP4 preview regions to Album Studio and the MCP album job. Fixed waveform timestamp rebasing and full export duration.
+- Completed [ten-WAV UI acceptance](ACCEPTANCE_UI.md) with source integrity, a late cue in all required outputs, and a karaoke/short regression.

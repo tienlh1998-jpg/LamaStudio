@@ -302,8 +302,13 @@ function serveSourceAudio(request, response, filename, type) {
 async function startAlbumRender(id, payload) {
   const album = await albumStore.read(id);
   if (album.revision !== payload.revision) throw Object.assign(new Error('Album revision conflict.'), { status: 409 });
+  const clip = payload.videoPreview;
+  if (clip !== undefined && (!clip || !Number.isFinite(clip.start) || !Number.isFinite(clip.end)
+    || clip.start < 0 || clip.end - clip.start < .5 || clip.end - clip.start > 60)) {
+    throw Object.assign(new Error('Chọn đoạn MP4 từ 0,5 đến 60 giây.'), { status: 400 });
+  }
   const background = payload.backgroundAssetId !== undefined ? await media(payload.backgroundAssetId) : null;
-  if (background && (!['image/png', 'image/jpeg', 'image/webp'].includes(background.type) || payload.video !== true)) {
+  if (background && (!['image/png', 'image/jpeg', 'image/webp'].includes(background.type) || payload.video !== true && !clip)) {
     throw Object.assign(new Error('Chọn ảnh PNG, JPEG hoặc WebP cho video album.'), { status: 400 });
   }
   if (activeJob) throw Object.assign(new Error('Another processing job is active.'), { status: 409 });
@@ -322,14 +327,24 @@ async function startAlbumRender(id, payload) {
     try {
       const report = await renderAlbum({ album, scope: albumStore, workDir, outputPath: path.join(folder, filename),
         format, edition, signal, runFFmpeg, progress: (value, message) => update(job, value, message) });
+      if (clip && clip.end > report.chapters.at(-1).end + .001) throw Object.assign(new Error('Đoạn MP4 vượt thời lượng album.'), { status: 400 });
       if (payload.video === true) {
         await renderAlbumVideo({ album, report, audioPath: path.join(folder, filename), workDir,
           outputPath: path.join(folder, 'album.mp4'), backgroundPath: background?.path, signal, runFFmpeg, progress: (value, message) => update(job, value, message) });
       }
+      if (clip) {
+        const previewDir = path.join(workDir, 'preview');
+        await mkdir(previewDir);
+        await renderAlbumVideo({ album, report, audioPath: path.join(folder, filename), workDir: previewDir,
+          outputPath: path.join(folder, 'preview.mp4'), backgroundPath: background?.path, region: clip,
+          signal, runFFmpeg, progress: (value, message) => update(job, value, message) });
+        report.videoPreview = { start: clip.start, end: clip.end };
+      }
       await writeFile(path.join(folder, 'album-qc.json'), JSON.stringify(report, null, 2), { flag: 'wx' });
       signal.throwIfAborted();
       job.result = { report, audioUrl: `/api/jobs/${job.id}/album/audio`, reportUrl: `/api/jobs/${job.id}/album/qc`, extension,
-        ...(payload.video === true ? { videoUrl: `/api/jobs/${job.id}/album/video` } : {}) };
+        ...(payload.video === true ? { videoUrl: `/api/jobs/${job.id}/album/video` } : {}),
+        ...(clip ? { videoPreviewUrl: `/api/jobs/${job.id}/album/preview` } : {}) };
       job.state = 'done'; job.progress = 100; job.message = 'Album đã sẵn sàng';
     } catch (error) {
       job.state = signal.aborted ? 'cancelled' : 'failed';
@@ -832,14 +847,14 @@ export async function handleApi(request, response, url) {
     } else if (request.method === 'POST' && /^\/api\/jobs\/[a-f0-9-]+\/cancel$/.test(url.pathname)) {
       const job = jobs.get(url.pathname.split('/')[3]); if (!job) throw new Error('Không tìm thấy tác vụ.');
       if (job.state === 'running') { job.message = 'Đang hủy tác vụ…'; job.controller.abort(); } json(response, 200, describe(job));
-    } else if (request.method === 'GET' && /^\/api\/jobs\/[a-f0-9-]+\/album\/(audio|video|qc)$/.test(url.pathname)) {
+    } else if (request.method === 'GET' && /^\/api\/jobs\/[a-f0-9-]+\/album\/(audio|video|preview|qc)$/.test(url.pathname)) {
       const [, , , id, , output] = url.pathname.split('/');
       const job = jobs.get(id);
       if (job?.type !== 'album-render' || job.state !== 'done') throw Object.assign(new Error('Album output unavailable.'), { status: 404 });
       const extension = job.result.extension;
-      if (output === 'video') {
-        if (!job.result.videoUrl) throw Object.assign(new Error('Album video unavailable.'), { status: 404 });
-        await serveSourceAudio(request, response, path.join(jobsRoot, id, 'album.mp4'), 'video/mp4');
+      if (output === 'video' || output === 'preview') {
+        if (!(output === 'video' ? job.result.videoUrl : job.result.videoPreviewUrl)) throw Object.assign(new Error('Album video unavailable.'), { status: 404 });
+        await serveSourceAudio(request, response, path.join(jobsRoot, id, output === 'video' ? 'album.mp4' : 'preview.mp4'), 'video/mp4');
       } else if (output === 'audio') {
         await serveSourceAudio(request, response, path.join(jobsRoot, id, `album.${extension}`), `audio/${extension}`);
       } else {

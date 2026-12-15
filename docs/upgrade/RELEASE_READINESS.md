@@ -9,8 +9,8 @@
 | Preview and A/B | PASS | Edge opened the processing workspace, rendered a region, switched A/B and committed a version. A/B preserves the playhead and attenuates to the quieter measured preview. |
 | Advisory | WARNING | Rule-based advisor and external agent workflow available. No bundled LLM provider. The heuristic advisor currently proposes a light de-hum plan when the evidence supports it. |
 | MCP | PASS | Local SDK handshake, tool list, real rendering, JSON schema, polling, cancellation, idempotency, forbidden sources, junction denial, revision checks, approvals and album rendering tested. Codex CLI parsed the configuration. |
-| Album audio | PASS | Ten-track FLAC fixture of 30:21.5 with verified chapter timing. Radio Edition and locked source revision exercised through MCP. |
-| Album video | PASS | 1080p MP4 smoke decodes audio and video. Tested chapter text, reactive waveform and image background on a short fixture. Full-length album video throughput is unmeasured. |
+| Album audio | PASS | Ten-track UI WAV fixture of 665.000 s with source checksums and cue verification, plus the prior ten-track FLAC fixture of 30:21.5. Radio Edition and locked source revision exercised through MCP. |
+| Album video | PASS | Edge UI exported full 1080p MP4 of 665.000 s and a 5.000 s preview from 660–665 s. The 1777 Hz cue was present in both outputs at the expected timestamp. See [UI acceptance](ACCEPTANCE_UI.md). |
 | Karaoke, video and shorts | PASS | Edge rendered a karaoke-mode fixture, then FFmpeg produced a decodable 9:16 short with audio. |
 | Dependency audit | WARNING | Existing ONNX installer tree retains two npm audit findings. No engine upgrade verified with real models. |
 | ONNX runtime CPU and DirectML | PASS | The synthetic Add graph returned the expected value on both providers. Profiler recorded CPUExecutionProvider and DmlExecutionProvider. |
