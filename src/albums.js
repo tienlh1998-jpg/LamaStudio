@@ -20,8 +20,8 @@ export async function renderAlbums({ app, sidebar, toast, isActive }) {
   }
   if (!isActive()) return;
   let selected = records[0];
-  app.innerHTML = `${sidebar}<main class="dashboard sources-page"><header class="page-header"><h1>Album Studio</h1></header>
-    <div class="source-form-row"><form data-album-create class="source-form-row"><label class="control-label">Tên album<input name="title" required maxlength="160"></label><button class="button primary">Tạo album</button></form>
+  app.innerHTML = `${sidebar}<main class="dashboard sources-page album-studio"><header class="page-header"><h1>Album Studio</h1></header>
+    <div class="album-card album-picker"><form data-album-create class="album-input-action"><label class="control-label">Tên album mới<input name="title" required maxlength="160"></label><button class="button primary">Tạo album</button></form>
     <label class="control-label">Album<select data-album-select></select></label></div>
     <section data-album-editor></section></main>`;
   const main = app.querySelector('main');
@@ -53,48 +53,52 @@ export async function renderAlbums({ app, sidebar, toast, isActive }) {
       return;
     }
     const numeric = (track, name, label) => `<label class="control-label">${label} (s)<input data-field="${name}" type="number" min="0" max="30" step="0.01" value="${track[name]}" required></label>`;
-    panel.innerHTML = `<details class="source-process-form"><summary>Danh sách take nháp</summary>
-      <ol>${(selected.draftTracks ?? []).map((track, index) => `<li>${escape(track.title)} · ${escape(track.takeName)}${track.versionId ? ` · Version: ${escape(track.versionLabel || track.versionId)}` : ''}
-        · ${fixed(track.lufs, ' LUFS')} · ${fixed(track.truePeakDb, ' dBTP')}
-        <button type="button" data-draft-remove="${index}">Bỏ khỏi nháp</button>
-        ${index < selected.draftTracks.length - 1 ? `<button type="button" data-draft-preview="${index}">Nghe chuyển bài nháp</button>` : ''}</li>`).join('')}</ol>
+    panel.innerHTML = `<details class="album-card"><summary>Danh sách take nháp</summary>
+      <ol class="album-list">${(selected.draftTracks ?? []).map((track, index) => `<li><div><strong>${escape(track.title)}</strong><div class="album-track-meta">${escape(track.takeName)}${track.versionId ? ` · Version: ${escape(track.versionLabel || track.versionId)}` : ''}
+        · ${fixed(track.lufs, ' LUFS')} · ${fixed(track.truePeakDb, ' dBTP')}</div></div>
+        <div class="album-actions"><button class="button quiet small" type="button" data-draft-remove="${index}">Bỏ khỏi nháp</button>
+        ${index < selected.draftTracks.length - 1 ? `<button class="button quiet small" type="button" data-draft-preview="${index}">Nghe chuyển bài nháp</button>` : ''}</div></li>`).join('')}</ol>
+      <div class="album-fields album-input-action">
       <label class="control-label">Nguồn<select data-draft-source><option value="">Chọn nguồn</option>
         ${sources.map(source => `<option value="${escape(source.id)}">${escape(source.title)}</option>`).join('')}</select></label>
       <label class="control-label">Take hoặc version<select data-draft-take disabled></select></label>
-      <button type="button" data-draft-add disabled>Thêm vào danh sách nháp</button>
-      <p>Danh sách nháp dành cho QC. Hoàn thiện danh sách version khóa trước khi xuất.</p></details>
-      <details><summary>Hồ sơ chất lượng album</summary><button type="button" data-quality-profile>Đọc báo cáo hiện có</button>
-        <div data-quality-result aria-live="polite"></div></details><form class="source-process-form" data-album-form>
-      <div class="source-form-row"><label class="control-label">Tên album<input name="title" required maxlength="160" value="${escape(selected.title)}"></label>
+      <button class="button quiet" type="button" data-draft-add disabled>Thêm vào danh sách nháp</button></div>
+      ${selected.draftTracks?.length ? '<p class="muted small-text">Xử lý danh sách nháp trước khi xuất album.</p>' : ''}</details>
+      <details class="album-card"><summary>Hồ sơ chất lượng album</summary><button class="button quiet" type="button" data-quality-profile>Đọc báo cáo hiện có</button>
+        <div class="album-table" data-quality-result aria-live="polite"></div></details><form class="album-card" data-album-form>
+      <h2>Danh sách bài đã khóa</h2>
+      <div class="album-fields"><label class="control-label">Tên album<input name="title" required maxlength="160" value="${escape(selected.title)}"></label>
       <label class="control-label">Nghệ sĩ<input name="artist" maxlength="160" value="${escape(selected.artist)}"></label></div>
-      <div data-album-tracks>${selected.tracks.map((track, index) => `<fieldset class="source-note" data-track="${escape(track.id)}">
+      <div data-album-tracks>${selected.tracks.map((track, index) => `<fieldset class="album-track" data-track="${escape(track.id)}">
         <legend>Bài ${track.trackNumber === undefined ? index + 1 : String(track.trackNumber).padStart(2, '0')} · Version đã khóa</legend>
-        <div class="source-form-row"><label class="control-label">Tên bài<input data-field="title" required maxlength="160" value="${escape(track.title)}"></label>
-        <span>${fixed(track.metrics?.lufs, ' LUFS')} · ${fixed(track.metrics?.truePeakDb, ' dBTP')}</span>
+        <div class="album-track-head"><label class="control-label">Tên bài<input data-field="title" required maxlength="160" value="${escape(track.title)}"></label>
+        <span class="album-track-meta">${fixed(track.metrics?.lufs, ' LUFS')} · ${fixed(track.metrics?.truePeakDb, ' dBTP')}</span></div>
+        <div class="album-actions">
         <button type="button" class="button quiet small" data-album-move="-1" aria-label="Đưa bài lên">↑</button>
         <button type="button" class="button quiet small" data-album-move="1" aria-label="Đưa bài xuống">↓</button>
         ${index < selected.tracks.length - 1 ? `<button type="button" class="button quiet small" data-transition-before="${escape(track.id)}">Nghe chuyển sang bài sau</button>` : ''}
         <a class="button quiet small" download="${escape(track.title)}.wav" href="${endpoints(`/tracks/${track.id}/audio`)}">Tải WAV đã khóa</a>
         <button type="button" class="button quiet small" data-album-remove>Bỏ khỏi danh sách</button></div>
-        <div class="source-form-row">${numeric(track, 'fadeIn', 'Fade vào')}${numeric(track, 'fadeOut', 'Fade ra')}${numeric(track, 'gap', 'Khoảng nghỉ sau bài')}${numeric(track, 'crossfade', 'Chồng với bài sau')}
+        <div class="album-fields album-timing">${numeric(track, 'fadeIn', 'Fade vào')}${numeric(track, 'fadeOut', 'Fade ra')}${numeric(track, 'gap', 'Khoảng nghỉ sau bài')}${numeric(track, 'crossfade', 'Chồng với bài sau')}
         <label class="control-label">Loudness của bài<select data-field="targetLufs"><option value="">Giữ loudness</option>${[-23, -16, -14].map(level => `<option value="${level}" ${track.targetLufs === level ? 'selected' : ''}>${level} LUFS</option>`).join('')}</select></label></div>
       </fieldset>`).join('') || '<p>Thêm một version đã duyệt từ Nguồn nhạc.</p>'}</div>
       <button class="button primary">Lưu album</button></form>
-      <details><summary>Lịch sử ghi chú nghe</summary><button type="button" data-listening-history>Đọc ghi chú đã lưu</button>
+      <details class="album-card"><summary>Lịch sử ghi chú nghe</summary><button class="button quiet" type="button" data-listening-history>Đọc ghi chú đã lưu</button>
         <div data-listening-result aria-live="polite"></div></details>
-      <section class="source-process-form"><div class="source-form-row"><label class="control-label">Master đã duyệt<select data-album-source>${approved.map(source => `<option value="${escape(source.id)}">${escape(source.title)}</option>`).join('')}</select></label>
-      <button class="button quiet" data-album-lock ${approved.length ? '' : 'disabled'}>Thêm bản đã khóa</button></div>
-      <div class="source-form-row">
+      <section class="album-card"><div class="album-input-action"><label class="control-label">Master đã duyệt<select data-album-source>${approved.map(source => `<option value="${escape(source.id)}">${escape(source.title)}</option>`).join('')}</select></label>
+      <button class="button quiet" data-album-lock ${approved.length ? '' : 'disabled'}>Thêm bản đã khóa</button></div></section>
+      <section class="album-card"><h2>Xuất album</h2><div class="album-fields">
       <label class="control-label">Phiên bản<select data-album-edition><option value="clean">Clean Master</option><option value="radio">Radio Edition</option></select></label>
-      <details><summary>Tùy chọn Radio Edition</summary>
+      <label class="control-label">Định dạng<select data-album-format><option value="flac">FLAC 24-bit</option><option value="wav24">WAV 24-bit</option></select></label></div>
+      <details class="album-options"><summary>Tùy chọn Radio Edition</summary><div class="album-fields">
       <label class="control-label">Loudness<select data-radio-level><option>-16</option><option>-14</option><option>-23</option></select></label>
       <label class="control-label">Trần dBTP<select data-radio-peak><option>-1.5</option><option>-1</option><option>-2</option></select></label>
-      <label><input type="checkbox" data-radio-preset> Dùng preset EQ/dynamics đã lưu trong Chuỗi hiệu ứng</label></details>
-      <label class="control-label">Định dạng<select data-album-format><option value="flac">FLAC 24-bit</option><option value="wav24">WAV 24-bit</option></select></label>
-      <label><input type="checkbox" data-album-video> Video đầy đủ 1080p</label><label><input type="checkbox" data-album-preview> Preview MP4</label>
+      </div><label><input type="checkbox" data-radio-preset> Dùng preset EQ/dynamics đã lưu trong Chuỗi hiệu ứng</label></details>
+      <div class="album-actions"><label><input type="checkbox" data-album-video> Video đầy đủ 1080p</label><label><input type="checkbox" data-album-preview> Preview MP4</label></div>
+      <div class="album-fields album-video-fields">
       <label class="control-label">Preview từ (giây)<input type="number" min="0" step="0.01" value="0" data-album-preview-start></label>
       <label class="control-label">Preview đến (giây)<input type="number" min="0.5" step="0.01" value="15" data-album-preview-end></label><label class="control-label">Ảnh nền video<input type="file" accept="image/png,image/jpeg,image/webp" data-album-background></label>
-      <button class="button primary" data-album-render ${selected.tracks.length && !selected.draftTracks?.length ? '' : 'disabled'}>Xuất album</button></div>
+      </div><button class="button primary" data-album-render ${selected.tracks.length && !selected.draftTracks?.length ? '' : 'disabled'}>Xuất album</button>
       <div data-album-result aria-live="polite"></div></section>`;
   }
 
