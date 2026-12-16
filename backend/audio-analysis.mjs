@@ -381,7 +381,9 @@ export async function analyzeAudio({ inputPath, outputDir, region, signal, progr
     report.metrics.clipSamplesPerChannel = native.clipSamplesPerChannel;
     report.metrics.stereoCorrelation = native.stereoCorrelation;
     report.metrics.stereoBalanceDb = native.stereoBalanceDb;
-    report.spectralBalance = native.spectrum;
+    report.spectralBalance = { ...native.spectrum, upperBandRegions: native.spectrum.upperBandRegions.map(region => ({
+      ...region, start: offset + region.start, end: Math.min(interval.end, offset + region.end)
+    })) };
     report.metrics.monoFoldDownRelativeDb = native.monoFoldDownRelativeDb;
     report.nativePcm = { frames: native.frames, rail: native.rail, bitDepth: info.bitDepth };
   }

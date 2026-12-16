@@ -48,6 +48,7 @@ test('TEST-LAMA-003: decoded fixtures traverse backend analysis and advisor rout
       ['quiet-program', 'aevalsrc=0.01*sin(2*PI*440*t):s=16000:d=8', false, 'LISTENING_REVIEW_REQUIRED'],
       ['headroom', 'aevalsrc=0.98*sin(2*PI*440*t):s=16000:d=8', false, 'LISTENING_REVIEW_REQUIRED'],
       ['bright-mix', 'aevalsrc=0.12*sin(2*PI*7100*t)+0.06*sin(2*PI*400*t):s=48000:d=8', false, 'LISTENING_REVIEW_REQUIRED'],
+      ['upper-burst', 'aevalsrc=0.12*sin(2*PI*400*t)+0.24*sin(2*PI*7100*t)*between(t\\,4\\,4.35):s=48000:d=8', false, 'LISTENING_REVIEW_REQUIRED'],
       ['dc-and-balance', 'aevalsrc=0.025+0.17*sin(2*PI*530*t)|0.025+0.04*sin(2*PI*477*t):s=48000:d=10', false, 'PROCESSING_RECOMMENDED']
     ];
     for (const [name, fixture, tonal, expected] of fixtures) {
@@ -80,6 +81,12 @@ test('TEST-LAMA-003: decoded fixtures traverse backend analysis and advisor rout
       if (expected === 'TRIAL_RECOMMENDED') assert.ok(plan.optionalTrialChain.length);
       if (name === 'bright-mix') {
         assert.ok(plan.evidence.some(item => item.metric === 'upperBandShare'));
+        assert.deepEqual(plan.optionalTrialChain, []);
+      }
+      if (name === 'upper-burst') {
+        const evidence = plan.evidence.find(item => item.metric === 'upperBandBurst');
+        assert.equal(evidence.evidenceProvenance.classification, 'HEURISTIC');
+        assert.ok(evidence.evidence.regions.some(region => Math.abs(region.start - 4) < .1 && Math.abs(region.end - 4.35) < .1));
         assert.deepEqual(plan.optionalTrialChain, []);
       }
       if (name === 'dc-and-balance') {

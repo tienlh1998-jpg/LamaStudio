@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -49,7 +49,7 @@ try {
   });
   assert.equal(vocal.status, 503);
   browser = await chromium.launch({ executablePath: await browserPath(), headless: true });
-  const page = await browser.newPage();
+  const page = await browser.newPage({ acceptDownloads: true });
   const modelPosts = [], errors = [];
   page.on('pageerror', error => errors.push(error.message));
   page.on('request', request => {
@@ -76,10 +76,21 @@ try {
   await page.locator('[data-album-edition]').selectOption('radio');
   assert.equal(await page.locator('[data-album-edition]').inputValue(), 'radio');
   await page.locator('.sidebar [data-page=home]').click();
+  await page.locator('[data-action=machine-settings]').focus();
+  await page.keyboard.press('Enter');
+  await page.locator('#machine-backups').selectOption('10');
+  await page.locator('#save-machine-settings').click();
+  await page.locator('#machine-backups').waitFor({ state: 'detached' });
+  const settings = await page.request.get(origin + '/api/settings').then(response => response.json());
+  assert.equal(settings.backupLimit, 10);
   await page.locator(`[data-open="${project.id}"]`).click();
   await page.locator('.engine-note').filter({ hasText: 'ONNX đang tắt' }).waitFor();
   assert.equal(await page.locator('[data-action=align]').isDisabled(), true);
   assert.equal(await page.locator('[data-action=export]').isEnabled(), true);
+  const srt = page.waitForEvent('download');
+  await page.locator('[data-action=export-srt]').focus();
+  await page.keyboard.press('Enter');
+  assert.match(await readFile(await (await srt).path(), 'utf8'), /Fixture lyric/);
   await page.locator('.timeline [data-action=add-line]').click();
   assert.deepEqual(modelPosts, []);
   assert.deepEqual(errors, []);
@@ -94,7 +105,7 @@ try {
   assert.equal(await optional.locator('[data-tool=align]').isDisabled(), true);
   await optional.locator('[data-tool-status=stems]').filter({ hasText: 'có model · chưa nghiệm thu' }).waitFor();
   assert.equal(await optional.locator('[data-tool=stems]').isEnabled(), true);
-  console.log('PASS: Edge default capability gates, no model POST; source DSP, Album Studio, manual timing and Export remain accessible; simulated optional states distinguished.');
+  console.log('PASS: Edge default capability gates, settings persistence and keyboard SRT download; no model POST; manual timing and Album Studio remain accessible.');
 } finally {
   await browser?.close();
   server?.kill();

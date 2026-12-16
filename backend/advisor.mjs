@@ -48,6 +48,11 @@ export function buildPlan(args, report) {
       'Intentional brightness, instruments and vocal energy can overlap. Listen before deciding whether to process.',
       { classification: 'MEASURED', method: upperBand.method, windows: upperBand.windows, interval: report.coverage?.fullFile });
   }
+  if (upperBand?.upperBandRegions?.length) {
+    add('upperBandBurst', { regions: upperBand.upperBandRegions }, 'Short active regions are dominated by 5–10 kHz energy.',
+      'An instrument, intentional edit or vocal may contribute. Listen at the reported times before acting.',
+      { classification: 'HEURISTIC', method: 'At least three active FFT windows; 55% band share; at most 1.5 seconds.' });
+  }
   if (Number.isFinite(metrics.truePeakDb) && metrics.truePeakDb >= -.5) {
     add('truePeakDb', metrics.truePeakDb, 'Limited true-peak headroom.', 'Gain or limiting can alter the intended presentation.');
   }

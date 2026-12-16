@@ -128,6 +128,15 @@ try {
     await (await downloaded).saveAs(path.join(output, name));
   }
   const report = JSON.parse(await readFile(path.join(output, 'album-qc.json'), 'utf8'));
+  const before = await page.locator('a[download="album.wav"]').getAttribute('href');
+  const finalEndpoint = before.replace(/\/audio$/, '/final');
+  for (const [kind, label] of [['audio', 'Clean Master'], ['video', 'MP4']]) {
+    assert.equal((await page.request.get(origin + finalEndpoint + '?kind=' + kind)).status(), 409);
+    await page.locator(`[data-delivery-approve=${kind}]`).click();
+    const link = page.getByRole('link', { name: `Tải ${label} đã duyệt`, exact: true });
+    const download = await link.getAttribute('href');
+    assert.equal((await page.request.get(origin + download, { headers: { Range: 'bytes=0-63' } })).status(), 206);
+  }
   assert.equal(report.chapters.length, 10);
   assert.deepEqual(report.chapters.map(item => item.title), inputs.map((_, index) => trackTitle(index)));
   assert.equal(report.chapters.at(-1).start, finalStart);
@@ -180,7 +189,9 @@ try {
   const [short] = await cutShorts({ inputPath: karaoke, outputDir: output, segments: [{ start: 0, end: .6, aspect: '9:16' }], runFFmpeg, signal });
   for (const file of [karaoke, path.join(output, short.filename)]) await runFFmpeg(['-i', file, '-map', '0:v:0', '-map', '0:a:0', '-f', 'null', '-']);
   assert.deepEqual(errors, []);
-  const summary = { outputs: results, renderSeconds, fixture: `9×${regularTrack} s + ${lastTrack} s, with 1777 Hz cue at ${totalSeconds - 3}–${totalSeconds - 1} s`,
+  const approvalReport = await page.request.get(origin + before.replace(/\/audio$/, '/qc')).then(response => response.json());
+  for (const kind of ['audio', 'video']) assert.equal(approvalReport.approvals[kind].sha256, report.delivery[kind].sha256);
+  const summary = { outputs: results, renderSeconds, approvals: approvalReport.approvals, fixture: `9×${regularTrack} s + ${lastTrack} s, with 1777 Hz cue at ${totalSeconds - 3}–${totalSeconds - 1} s`,
     timelineFrames: report.timelineFrames, unchangedInputCount: inputs.length, karaoke: duration(karaoke), short: duration(path.join(output, short.filename)) };
   await writeFile(path.join(output, 'acceptance.json'), JSON.stringify(summary, null, 2) + '\n');
   console.log(JSON.stringify(summary, null, 2));

@@ -6,7 +6,7 @@ import { once } from 'node:events';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
-import { handleApi } from './backend/api.mjs';
+import { handleApi, recoverWorkspaceTransactions } from './backend/api.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 let workspaceLock;
@@ -24,6 +24,7 @@ if (process.platform === 'win32') {
   }
   workspaceLock.unref();
 }
+await recoverWorkspaceTransactions();
 const mimeTypes = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
 const server = http.createServer(async (request, response) => {
   try {

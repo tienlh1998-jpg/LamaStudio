@@ -148,17 +148,28 @@ export async function quickMetrics(inputPath, signal, rawPcm) {
   return { lufs: truePeakDb === null ? null : lufs, truePeakDb, crestDb: peakDb !== null && rmsDb !== null ? peakDb - rmsDb : null, duration, frames };
 }
 
-export async function adoptVersion({ versionPath, mediaRoot, name, id = randomUUID() }) {
+export async function adoptVersion({ versionPath, mediaRoot, name, id = randomUUID(), journal, event }) {
   const destination = path.join(mediaRoot, id + '.bin'); const temporary = destination + '.part';
   await mkdir(mediaRoot, { recursive: true });
-  try {
+  const info = await stat(versionPath);
+  const safeName = String(name || 'Nguồn nhạc - master.wav').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 200) || 'Nguồn nhạc - master.wav';
+  const metadata = { id, name: safeName, type: 'audio/wav', size: info.size };
+  const result = { ...metadata, url: `/api/media/${id}` };
+  const primary = path.join(mediaRoot, id + '.json');
+  const stage = async () => {
     await copyFile(versionPath, temporary);
     await syncFile(temporary);
     await rename(temporary, destination);
-    const info = await stat(destination); const safeName = String(name || 'Nguồn nhạc - master.wav').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 200) || 'Nguồn nhạc - master.wav';
-    const type = 'audio/wav';
-    await atomicJson(path.join(mediaRoot, id + '.json'), { id, name: safeName, type, size: info.size });
-    return { id, name: safeName, type, size: info.size, url: `/api/media/${id}` };
+  };
+  if (journal) {
+    const outcome = await journal.publish({ primary, value: metadata, stage, assets: [destination],
+      rollback: [temporary, destination], event: { ...event, assetId: id } });
+    return outcome.pending ? { ...result, reconciliationRequired: true } : result;
+  }
+  try {
+    await stage();
+    await atomicJson(primary, metadata);
+    return result;
   } catch (error) {
     await rm(temporary, { force: true }).catch(() => {});
     await rm(destination, { force: true }).catch(() => {});

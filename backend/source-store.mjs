@@ -22,13 +22,23 @@ function validateRecord(record, id) {
 }
 
 export class SourceStore {
-  constructor(dataRoot) { this.dataRoot = dataRoot; this.root = path.join(dataRoot, 'sources'); this.queues = new Map(); }
+  constructor(dataRoot, journal) { this.dataRoot = dataRoot; this.root = path.join(dataRoot, 'sources'); this.queues = new Map(); this.journal = journal; }
   folder(id) { if (!UUID.test(id)) throw failure('Mã nguồn nhạc không hợp lệ.'); return path.join(this.root, id); }
   sourceFile(id) { return path.join(this.folder(id), 'source.json'); }
   backupFile(id) { return path.join(this.folder(id), 'source.backup.json'); }
-  async writeRecord(record) {
+  assertSettled(id) {
+    if (this.journal?.isPending(this.sourceFile(id))) throw failure('Nguồn nhạc có transaction đang chờ hoàn tất.', 503);
+  }
+  async writeRecord(record, { assets, assetHashes, rollback, retire, stage, event } = {}) {
     validateRecord(record, record.id);
     await guardWorkspacePath(this.dataRoot, this.sourceFile(record.id));
+    if (this.journal) {
+      const result = await this.journal.publish({ primary: this.sourceFile(record.id), value: record,
+        backup: this.backupFile(record.id), snapshot: { schema: 1, record, checksum: checksum(record) },
+        assets, assetHashes, rollback, retire, stage, expectedRevision: event?.inputRevision,
+        event: { operation: 'source-save', sourceId: record.id, outputRevision: record.revision, ...event } });
+      return !result.pending;
+    }
     // The primary rename is the commit point. Callers may discard staged media only before it.
     await atomicJson(this.sourceFile(record.id), record);
     try {
@@ -40,8 +50,8 @@ export class SourceStore {
       return false;
     }
   }
-  async commit(record) {
-    const backedUp = await this.writeRecord(record);
+  async commit(record, options) {
+    const backedUp = await this.writeRecord(record, options);
     return { ...this.decorate(record), ...(!backedUp ? { backupPending: true } : {}) };
   }
   takePath(id, take) { const relative = String(take?.file || ''); if (!/^takes\/[a-f0-9-]{36}\.(mp3|wav|m4a|flac|ogg|aac|webm)$/.test(relative)) throw failure('Đường dẫn take không hợp lệ.'); return path.join(this.folder(id), relative); }
@@ -148,6 +158,11 @@ export class SourceStore {
     return this.serialize(id, async () => {
       const current = await this.raw(id); if (!current) throw failure('Không tìm thấy Nguồn nhạc.', 404);
       if (!expectedRevision || current.revision !== expectedRevision) throw failure('Nguồn nhạc đã thay đổi ở phiên khác. Hãy tải lại rồi thử xóa.', 409, this.decorate(current));
+      this.assertSettled(id);
+      if (this.journal) {
+        const cleaned = await this.journal.retireDirectory(this.folder(id), 'source');
+        return { deleted: true, id, ...(!cleaned ? { cleanupPending: true } : {}) };
+      }
       await rm(this.folder(id), { recursive: true, force: true }); return { deleted: true, id };
     });
   }
@@ -158,14 +173,17 @@ export class SourceStore {
     const takeId = randomUUID(); const relative = `takes/${takeId}${ext}`;
     return { takeId, relativeFile: relative, path: path.join(this.folder(id), relative) };
   }
-  async addTake(id, take) {
+  async addTake(id, take, staging = {}) {
     return this.serialize(id, async () => {
       const current = await this.raw(id); if (!current) throw failure('Không tìm thấy Nguồn nhạc.', 404);
       if (current.takes.length >= 8) throw failure('Mỗi bộ take tối đa 8 file.');
       if (!take || !UUID.test(take.id) || !/^takes\/[a-f0-9-]{36}\.(mp3|wav|m4a|flac|ogg|aac|webm)$/.test(take.file)) throw failure('Metadata take không hợp lệ.');
       if (current.takes.some(item => item.id === take.id)) throw failure('Take đã tồn tại.');
       const next = { ...current, takes: [...current.takes, take], revision: current.revision + 1, updatedAt: new Date().toISOString() };
-      return this.commit(next);
+      const filename = this.takePath(id, take);
+      return this.commit(next, { assets: [filename], assetHashes: { [filename]: take.sha256 },
+        rollback: [filename, ...(staging.rollback ?? [])], stage: staging.stage,
+        event: { operation: 'take-import', takeId: take.id, inputRevision: current.revision, sha256: take.sha256 } });
     });
   }
   async patchTake(id, takeId, patch = {}, expectedRevision) {
@@ -192,6 +210,10 @@ export class SourceStore {
       const next = { ...current, takes: current.takes.filter(item => item.id !== takeId), versions: current.versions.filter(version => version.takeId !== takeId), reports: current.reports.filter(report => !removedReports.includes(report)), revision: current.revision + 1, updatedAt: new Date().toISOString() };
       if (next.keptTakeId === takeId) next.keptTakeId = null;
       if (versionIds.has(next.approvedVersionId)) next.approvedVersionId = null;
+      if (this.journal) return this.commit(next, { retire: [this.takePath(id, take),
+        ...current.versions.filter(item => item.takeId === takeId).map(item => this.versionPath(id, item)),
+        ...removedReports.map(report => this.reportPath(id, report.id))],
+        event: { operation: 'take-delete', actor: 'local-ui', inputRevision: current.revision, takeId } });
       if (!await this.writeRecord(next)) return { ...this.decorate(next), backupPending: true };
       await rm(this.takePath(id, take), { force: true });
       for (const version of current.versions.filter(item => item.takeId === takeId)) await rm(this.versionPath(id, version), { force: true });
@@ -204,7 +226,7 @@ export class SourceStore {
     const versionId = randomUUID(); const relative = `versions/${versionId}.wav`;
     return { versionId, relativeFile: relative, path: path.join(this.folder(id), relative) };
   }
-  async addVersion(id, version, expectedRevision) {
+  async addVersion(id, version, expectedRevision, staging = {}) {
     return this.serialize(id, async () => {
       const current = await this.raw(id); if (!current) throw failure('Không tìm thấy Nguồn nhạc.', 404);
       if (expectedRevision !== undefined && current.revision !== expectedRevision) {
@@ -214,7 +236,10 @@ export class SourceStore {
       if (!current.takes.some(take => take.id === version.takeId)) throw failure('Take gốc của version không tồn tại.');
       const steps = normalizeSteps(version.steps);
       const next = { ...current, versions: [...current.versions, { ...version, steps }], revision: current.revision + 1, updatedAt: new Date().toISOString() };
-      return this.commit(next);
+      const filename = this.versionPath(id, version);
+      return this.commit(next, { assets: [filename], assetHashes: { [filename]: version.provenance?.outputSha256 },
+        rollback: [filename, ...(staging.rollback ?? [])], stage: staging.stage, event: { operation: 'render-version',
+        takeId: version.takeId, versionId: version.id, inputRevision: current.revision, steps, ...version.provenance } });
     });
   }
   async deleteVersion(id, versionId, expectedRevision) {
@@ -225,6 +250,9 @@ export class SourceStore {
       const removedReports = current.reports.filter(report => report.targetType === 'version' && report.targetId === versionId);
       const next = { ...current, versions: current.versions.filter(item => item.id !== versionId), reports: current.reports.filter(report => !removedReports.includes(report)), revision: current.revision + 1, updatedAt: new Date().toISOString() };
       if (next.approvedVersionId === versionId) next.approvedVersionId = null;
+      if (this.journal) return this.commit(next, { retire: [this.versionPath(id, version),
+        ...removedReports.map(report => this.reportPath(id, report.id))],
+        event: { operation: 'version-delete', actor: 'local-ui', inputRevision: current.revision, versionId } });
       if (!await this.writeRecord(next)) return { ...this.decorate(next), backupPending: true };
       await rm(this.versionPath(id, version), { force: true });
       for (const report of removedReports) await rm(this.reportPath(id, report.id), { force: true });
@@ -237,7 +265,11 @@ export class SourceStore {
       if (expectedRevision !== undefined && expectedRevision !== null && current.revision !== expectedRevision) throw failure('Nguồn nhạc đã thay đổi ở phiên khác.', 409, this.decorate(current));
       if (approved && !current.versions.some(version => version.id === versionId)) throw failure('Không tìm thấy version để duyệt.', 404);
       const next = { ...current, approvedVersionId: approved ? versionId : null, revision: current.revision + 1, updatedAt: new Date().toISOString() };
-      return this.commit(next);
+      const version = approved ? current.versions.find(item => item.id === versionId) : null;
+      const filename = version ? this.versionPath(id, version) : null;
+      return this.commit(next, { assets: filename ? [filename] : [], assetHashes: filename ? { [filename]: version.provenance?.outputSha256 } : {},
+        event: { operation: 'manual-approval', actor: 'local-ui',
+        versionId, approved, inputRevision: current.revision } });
     });
   }
   async addReport(id, fullReport, targetType, targetId, expectedRevision) {
@@ -252,15 +284,17 @@ export class SourceStore {
       await mkdir(path.join(this.folder(id), 'reports'), { recursive: true });
       const filename = this.reportPath(id, reportId);
       await guardWorkspacePath(this.dataRoot, filename);
-      await atomicJson(filename, stored);
+      if (!this.journal) await atomicJson(filename, stored);
       const metrics = fullReport?.metrics || {};
       const summary = { lufs: metrics.lufs ?? null, truePeakDb: metrics.truePeakDb ?? metrics.truePeak ?? null, crestDb: metrics.crestDb ?? null, warnings: Array.isArray(fullReport?.warnings) ? fullReport.warnings.length : 0, danger: Array.isArray(fullReport?.warnings) ? fullReport.warnings.filter(item => item.level === 'danger').length : 0, clippingPercent: metrics.clippingPercent ?? null };
       const report = { id: reportId, targetType, targetId, createdAt, summary };
       const takes = current.takes.map(take => take.id === targetId && targetType === 'take' ? { ...take, lufs: summary.lufs, truePeakDb: summary.truePeakDb } : take);
       const next = { ...current, takes, reports: [...current.reports, report], revision: current.revision + 1, updatedAt: new Date().toISOString() };
       let committed;
-      try { committed = await this.commit(next); }
-      catch (error) { await rm(this.reportPath(id, reportId), { force: true }).catch(() => {}); throw error; }
+      try { committed = await this.commit(next, { assets: [filename], rollback: [filename], stage: () => atomicJson(filename, stored),
+        event: { operation: 'audio-analysis-report', jobId: fullReport.jobId, targetType, targetId, reportId,
+          inputRevision: current.revision } }); }
+      catch (error) { if (!error.preserveAssets) await rm(filename, { force: true }).catch(() => {}); throw error; }
       return { report: committed, reportId, summary };
     });
   }

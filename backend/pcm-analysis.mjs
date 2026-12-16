@@ -24,17 +24,42 @@ export async function measureNativePcm(input, { channels, bits, sampleRate, fft,
     return band < 0 ? power.length - 1 : band - 1;
   });
   const spectral = Array.from({ length: channels }, () => new Float64Array(real.length));
+  const upperBand = edgesHz.findIndex((edge, index) => edge === 5000 && edgesHz[index + 1] === 10000);
+  const upperBandRegions = [];
+  const secondsPerWindow = real.length / sampleRate;
+  let activeUpper;
+  const closeUpper = () => {
+    if (activeUpper?.count >= 3 && activeUpper.count * secondsPerWindow <= 1.5) {
+      upperBandRegions.push({ start: activeUpper.start * secondsPerWindow,
+        end: (activeUpper.start + activeUpper.count) * secondsPerWindow,
+        peakShare: activeUpper.peakShare });
+      upperBandRegions.sort((a, b) => b.peakShare - a.peakShare);
+      upperBandRegions.splice(6);
+    }
+    activeUpper = null;
+  };
   let spectralOffset = 0, spectralWindows = 0;
   const addSpectrum = () => {
     spectralWindows++;
+    let windowPower = 0, upperPower = 0;
     for (const channel of spectral) {
       for (let i = 0; i < real.length; i++) real[i] = channel[i] * window[i];
       imaginary.fill(0);
       fft(real, imaginary);
       for (let i = 0; i < binBand.length; i++) {
-        power[binBand[i]] += (real[i] ** 2 + imaginary[i] ** 2) * (i === 0 || i === real.length / 2 ? 1 : 2);
+        const energy = (real[i] ** 2 + imaginary[i] ** 2) * (i === 0 || i === real.length / 2 ? 1 : 2);
+        power[binBand[i]] += energy;
+        windowPower += energy;
+        if (binBand[i] === upperBand) upperPower += energy;
       }
     }
+    const meanSquare = windowPower / (channels * real.length ** 2 * .375);
+    const share = windowPower ? upperPower / windowPower : 0;
+    if (share >= .55 && meanSquare >= .0001) {
+      activeUpper ??= { start: spectralWindows - 1, count: 0, peakShare: 0 };
+      activeUpper.count++;
+      activeUpper.peakShare = Math.max(share, activeUpper.peakShare);
+    } else if (activeUpper) closeUpper();
     spectralOffset = 0;
   };
   let tail = Buffer.alloc(0), frames = 0, cross = 0;
@@ -66,6 +91,7 @@ export async function measureNativePcm(input, { channels, bits, sampleRate, fft,
     for (const channel of spectral) channel.fill(0, spectralOffset);
     addSpectrum();
   }
+  if (activeUpper) closeUpper();
   const totalPower = power.reduce((sum, value) => sum + value, 0);
   const centered = Array.from(squares, (square, i) => Math.max(0, square - sums[i] ** 2 / frames));
   return {
@@ -79,7 +105,8 @@ export async function measureNativePcm(input, { channels, bits, sampleRate, fft,
     monoFoldDownRelativeDb: channels === 2 && squares[0] + squares[1] > 0
       ? 10 * Math.log10(Math.max(1e-30, (squares[0] + squares[1] + 2 * cross) / (2 * (squares[0] + squares[1])))) : null,
     spectrum: { edgesHz, fractions: totalPower ? Array.from(power, value => value / totalPower) : null,
-      windows: spectralWindows, method: 'Native PCM, 2048-sample Hann FFT, summed channel power, final padded window' },
+      windows: spectralWindows, upperBandRegions,
+      method: 'Native PCM, 2048-sample Hann FFT, summed channel power, final padded window' },
     rail
   };
 }

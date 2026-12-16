@@ -7,6 +7,8 @@ import { runFFmpeg } from '../backend/render.mjs';
 import { normalizeSteps } from '../backend/effect-registry.mjs';
 import { precisionSafety } from '../backend/precision-safety.mjs';
 import { detectPersistentTones } from '../backend/tonal-detection.mjs';
+import { execFileSync } from 'node:child_process';
+import ffmpeg from '../backend/ffmpeg-runtime.mjs';
 
 test('precision EQ preserves the normal EQ bound and models stable Q=200 across rates', () => {
   const step = { type: 'precisionTonalRepair', frequency: 850, q: 200, gain: -3 };
@@ -74,4 +76,29 @@ test('precision region keeps the dry exterior and the difference monitor preserv
   await runFFmpeg(['-i', delta, '-t', '0.9', '-f', 'f32le', dry]);
   assert.ok((await readFile(dry)).every(byte => byte === 0));
   assert.deepEqual(await readFile(source), original);
+});
+
+test('precision restoration retains an isolated transient at 44.1, 48 and 96 kHz', async t => {
+  const { renderVersion } = await import('../backend/source-tools.mjs');
+  const work = await mkdtemp(path.join(tmpdir(), 'lama-transient-matrix-'));
+  t.after(() => rm(work, { recursive: true, force: true }));
+  const signal = new AbortController().signal;
+  for (const rate of [44100, 48000, 96000]) {
+    const source = path.join(work, `source-${rate}.wav`);
+    const output = path.join(work, `output-${rate}.wav`);
+    await runFFmpeg(['-f', 'lavfi', '-i', `aevalsrc=if(eq(n\\,${rate / 2})\\,0.8\\,0):s=${rate}:d=1`,
+      '-c:a', 'pcm_s24le', source], signal);
+    await renderVersion({ takePath: source, steps: [{ type: 'precisionTonalRepair', frequency: 850, q: 200, gain: -3 }],
+      outputPath: output, workDir: path.join(work, String(rate)), signal, runFFmpeg });
+    const decode = file => execFileSync(ffmpeg, ['-v', 'error', '-i', file, '-f', 'f32le', '-']);
+    const original = decode(source), rendered = decode(output);
+    assert.equal(rendered.length, rate * 4);
+    assert.deepEqual(decode(source), original);
+    const transient = (rate / 2) * 4;
+    assert.equal(rendered.subarray(0, transient).some(byte => byte !== 0), false);
+    assert.ok(Math.abs(rendered.readFloatLE(transient) - original.readFloatLE(transient)) < .001);
+    let peakTail = 0;
+    for (let i = transient + 4; i < rendered.length; i += 4) peakTail = Math.max(peakTail, Math.abs(rendered.readFloatLE(i)));
+    assert.ok(peakTail > 0 && peakTail < .001, String(peakTail));
+  }
 });

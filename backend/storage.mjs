@@ -1,5 +1,6 @@
 import { readdir, readFile, lstat, rm } from 'node:fs/promises';
 import path from 'node:path';
+import { projectAssetIds } from './project-store.mjs';
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const MEDIA_GRACE_MS = 10 * 60 * 1000;
@@ -28,12 +29,7 @@ async function projectReferences(projectStore) {
   const listing = await projectStore.list();
   const assets = new Set(); let warnings = listing.warnings?.length || 0;
   const collect = record => {
-    if (record?.project?.audioAsset) assets.add(record.project.audioAsset);
-    if (record?.project?.alignmentVocalAsset) assets.add(record.project.alignmentVocalAsset);
-    if (record?.project?.backgroundAsset) assets.add(record.project.backgroundAsset);
-    for (const slide of record?.project?.backgroundSlides || []) if (slide?.asset) assets.add(slide.asset);
-    if (record?.project?.backgroundAudioAsset) assets.add(record.project.backgroundAudioAsset);
-    if (record?.project?.overlay?.asset) assets.add(record.project.overlay.asset);
+    if (record?.project) for (const id of projectAssetIds(record.project)) assets.add(id);
   };
   for (const record of listing.projects) {
     collect(record);
@@ -159,7 +155,7 @@ export async function storageReport({ mediaRoot, jobsRoot, importsRoot, projectS
   };
 }
 
-export async function cleanStorage({ media = false, audioJobs = false, videoOlderThanDays = null } = {}, { mediaRoot, jobsRoot, importsRoot, projectStore, jobs = new Map(), activeJob = null }) {
+export async function cleanStorage({ media = false, audioJobs = false, videoOlderThanDays = null } = {}, { mediaRoot, jobsRoot, importsRoot, projectStore, jobs = new Map(), activeJob = null, retireMedia }) {
   const wantsMedia = media === true;
   const wantsAudio = audioJobs === true;
   const wantsVideo = videoOlderThanDays !== null && videoOlderThanDays !== undefined;
@@ -187,7 +183,8 @@ export async function cleanStorage({ media = false, audioJobs = false, videoOlde
       if (!UUID.test(id)) continue;
       const bin = path.join(mediaRoot, id + '.bin'); const info = await fileInfo(bin);
       if (!info || references.assets.has(id) || now - info.mtimeMs < MEDIA_GRACE_MS) continue;
-      await Promise.all([rm(bin, { force: true }), rm(path.join(mediaRoot, name), { force: true })]);
+      if (retireMedia) await retireMedia(id);
+      else await Promise.all([rm(bin, { force: true }), rm(path.join(mediaRoot, name), { force: true })]);
       result.media.removed += 1; result.media.bytes += info.size;
     }
     for (const name of names) {

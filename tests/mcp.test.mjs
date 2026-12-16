@@ -150,6 +150,12 @@ test('stdio tools use the running audio service and enforce scope, approval and 
   assert.deepEqual(pending.pendingVersionApprovals, [versionId]);
   const adopt = { ...version, revision: committed.revision, requestId: randomUUID() };
   assert.equal((await call('adopt_approved_version', adopt)).structuredContent.code, 'CONFLICT');
+  const approvalUrl = `${origin}/api/sources/${source.id}/versions/${versionId}/approve`;
+  for (const [body, status] of [[{}, 400], [{ expectedRevision: committed.revision - 1 }, 409]]) {
+    const response = await fetch(approvalUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    assert.equal(response.status, status);
+    assert.equal((await value('get_approval_status', version)).approved, false);
+  }
   const approved = await fetch(`${origin}/api/sources/${source.id}/versions/${versionId}/approve`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ expectedRevision: committed.revision })
@@ -246,11 +252,18 @@ test('stdio tools use the running audio service and enforce scope, approval and 
   }
   const interruptedArgs = { albumId: album.id, revision: pair.revision, format: 'wav24', edition: 'clean',
     video: true, requestId: randomUUID() };
-  const cancelledAlbum = (await value('render_album', { ...interruptedArgs, requestId: randomUUID() })).job;
-  await value('cancel_job', { jobId: cancelledAlbum.id });
-  assert.equal((await wait(cancelledAlbum.id)).state, 'cancelled');
-  assert.equal((await fetch(`${origin}/api/jobs/${cancelledAlbum.id}/album/video`)).status, 404);
-  await assert.rejects(readdir(path.join(root, 'jobs', cancelledAlbum.id)), { code: 'ENOENT' });
+  for (let round = 0; round < 3; round++) {
+    const burst = await Promise.all(Array.from({ length: 3 }, () =>
+      call('render_album', { ...interruptedArgs, requestId: randomUUID() })));
+    const admitted = burst.filter(item => !item.isError);
+    assert.equal(admitted.length, 1);
+    assert.ok(burst.filter(item => item.isError).every(item => item.structuredContent.code === 'CONFLICT'));
+    const cancelledAlbum = admitted[0].structuredContent.job;
+    await value('cancel_job', { jobId: cancelledAlbum.id });
+    assert.equal((await wait(cancelledAlbum.id)).state, 'cancelled');
+    assert.equal((await fetch(`${origin}/api/jobs/${cancelledAlbum.id}/album/video`)).status, 404);
+    await assert.rejects(readdir(path.join(root, 'jobs', cancelledAlbum.id)), { code: 'ENOENT' });
+  }
   const failedTerminal = (await value('render_album', { ...interruptedArgs, requestId: randomUUID() })).job;
   const jobRecord = path.join(root, 'job-lifecycle', `${failedTerminal.id}.json`);
   await rename(jobRecord, jobRecord + '.backup');
@@ -302,6 +315,22 @@ test('stdio tools use the running audio service and enforce scope, approval and 
   assert.equal(upload.status, 201);
   const media = await upload.json();
   const videoProject = { ...createProject({ title: 'Karaoke recovery', mode: 'karaoke' }), audioAsset: media.id, duration: 1 };
+  const savedProject = await fetch(origin + '/api/projects', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ project: videoProject, reason: 'manual' })
+  }).then(response => response.json());
+  assert.ok(savedProject.revision, JSON.stringify(savedProject));
+  const pack = await fetch(`${origin}/api/projects/${videoProject.id}/package?revision=${savedProject.revision}`);
+  assert.equal(pack.status, 200);
+  const importedResponse = await fetch(origin + '/api/projects/import', {
+    method: 'POST', headers: { 'content-type': 'application/zip' }, body: await pack.arrayBuffer()
+  });
+  assert.equal(importedResponse.status, 201, await importedResponse.clone().text());
+  const importedProject = (await importedResponse.json()).project;
+  assert.notEqual(importedProject.id, videoProject.id);
+  assert.notEqual(importedProject.audioAsset, videoProject.audioAsset);
+  const importedMedia = `${origin}/api/media/${importedProject.audioAsset}`;
+  assert.deepEqual(Buffer.from(await fetch(importedMedia).then(response => response.arrayBuffer())), originalAudio);
   const exportResponse = await fetch(origin + '/api/export', { method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ project: videoProject, resolution: 360 }) });
   assert.equal(exportResponse.status, 202, await exportResponse.clone().text());
@@ -360,6 +389,7 @@ test('stdio tools use the running audio service and enforce scope, approval and 
     const restartedKaraoke = await fetch(karaokeUrl);
     assert.equal(restartedKaraoke.status, 200);
     assert.deepEqual(Buffer.from(await restartedKaraoke.arrayBuffer()), karaokeBytes);
+    assert.deepEqual(Buffer.from(await fetch(importedMedia).then(response => response.arrayBuffer())), originalAudio);
     assert.equal((await note().then(response => response.json())).note, 'Independent QA');
     assert.equal((await note({ mono: false }).then(response => response.json())).note, '');
     assert.equal((await note({ revision: pair.revision - 1 })).status, 409);

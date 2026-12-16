@@ -5,7 +5,7 @@ import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import path from 'node:path';
 import { validateProject } from '../src/store.js';
-import { atomicJson } from './project-store.mjs';
+import { atomicJson, syncFile } from './project-store.mjs';
 
 const maxMedia = 512 * 1024 * 1024;
 const acceptedImages = ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/svg+xml'];
@@ -137,6 +137,7 @@ export async function importPackage(filename, mediaRoot, store) {
   if (data.length !== manifest.project.size || sha(data) !== manifest.project.sha256) throw new Error('Nội dung dự án không khớp mã SHA-256.');
   const project = validateProject(value); project.id = randomUUID(); project.updatedAt = Date.now();
   const required = new Set(['manifest.json', 'project.json']); const roles = new Set(); const created = [];
+  const staged = [];
   const sourceRefs = { audio: project.audioAsset, vocal: project.alignmentVocalAsset, background: project.backgroundAsset, videoAudio: project.backgroundAudioAsset, overlay: project.overlay?.asset || '', slides: (project.backgroundSlides || []).map(slide => slide.asset) };
   project.audioAsset = ''; project.alignmentVocalAsset = ''; project.backgroundAsset = ''; project.backgroundAudioAsset = ''; project.overlay.asset = '';
   for (const slide of project.backgroundSlides || []) slide.asset = '';
@@ -152,7 +153,9 @@ export async function importPackage(filename, mediaRoot, store) {
       const verify = new Transform({ transform(chunk, encoding, callback) { hash.update(chunk); checksum = crcUpdate(checksum, chunk); callback(null, chunk); } });
       await pipeline(createReadStream(filename, { start: entry.start, end: entry.start + entry.size - 1 }), verify, createWriteStream(destination + '.part'));
       if (hash.digest('hex') !== asset.sha256 || ((checksum ^ 0xffffffff) >>> 0) !== entry.crc) throw new Error('File media bị lỗi SHA-256 hoặc CRC.');
-      await rename(destination + '.part', destination); await atomicJson(path.join(mediaRoot, id + '.json'), { id, name: asset.name.slice(0, 200), type: asset.type, size: asset.size });
+      await syncFile(destination + '.part');
+      staged.push({ destination, metadata: path.join(mediaRoot, id + '.json'),
+        value: { id, name: asset.name.slice(0, 200), type: asset.type, size: asset.size } });
       if (asset.role === 'overlay') { project.overlay.asset = id; project.overlay.name = asset.name.slice(0, 200); }
       else if (asset.role === 'background') { project.backgroundAsset = id; project.backgroundType = acceptedBackgroundVideos.includes(asset.type) ? 'video' : 'image'; }
       else if (slideRole) {
@@ -172,9 +175,21 @@ export async function importPackage(filename, mediaRoot, store) {
       project.backgroundSlides.forEach((slide, index) => { if (sourceRefs.slides[index] && !slide.asset) throw new Error('Gói chưa chứa đủ ảnh slideshow.'); });
     }
     project.audioFromBackground = sourceRefs.background && project.audioFromBackground === sourceRefs.background ? project.backgroundAsset : '';
-    return await store.save(project, null, 'import');
+    const assets = staged.flatMap(item => [item.destination, item.metadata]);
+    const stage = async () => {
+      for (const item of staged) {
+        await rename(item.destination + '.part', item.destination);
+        await atomicJson(item.metadata, item.value);
+      }
+    };
+    if (!store.journal) await stage();
+    return await store.save(project, null, 'import', { assets, rollback: [...assets, ...staged.map(item => item.destination + '.part')], stage });
   } catch (error) {
-    for (const id of created) for (const extension of ['.bin', '.bin.part', '.json']) await rm(path.join(mediaRoot, id + extension), { force: true }).catch(() => {});
+    if (!error.preserveAssets) {
+      for (const id of created) for (const extension of ['.bin', '.bin.part', '.json']) {
+        await rm(path.join(mediaRoot, id + extension), { force: true }).catch(() => {});
+      }
+    }
     throw error;
   }
 }

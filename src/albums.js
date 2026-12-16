@@ -293,6 +293,8 @@ export async function renderAlbums({ app, sidebar, toast, isActive }) {
           <p><a class="button quiet" download="${report.radio ? 'radio-audition' : 'album'}.${escape(extension)}" href="${escape(audioUrl)}">${report.radio ? 'Tải bản nghe thử' : 'Tải audio'}</a>
           <a class="button quiet" download="album-qc.json" href="${escape(reportUrl)}">Tải chapters và QC</a>
           ${report.radio?.validation === 'TECHNICAL_PASS' ? '<button type="button" class="button quiet" data-radio-approve>Duyệt Radio Edition</button>' : ''}
+          ${!report.radio && report.delivery?.audio.validation === 'TECHNICAL_PASS' ? '<button type="button" class="button quiet" data-delivery-approve="audio">Duyệt Clean Master</button>' : ''}
+          ${report.delivery?.video?.validation === 'TECHNICAL_PASS' ? '<button type="button" class="button quiet" data-delivery-approve="video">Duyệt MP4 đầy đủ</button>' : ''}
           ${videoUrl ? `<a class="button quiet" download="album.mp4" href="${escape(videoUrl)}">Tải MP4 đầy đủ</a>` : ''}
           ${videoPreviewUrl ? `<a class="button quiet" download="album-preview.mp4" href="${escape(videoPreviewUrl)}">Tải preview MP4</a>` : ''}</p>
           <ol>${report.chapters.map((item, index) => `<li><button class="button quiet small" data-chapter="${item.start}">${time(item.start)} · ${escape(item.title)}</button>${index ? `<button class="button quiet small" data-chapter="${item.start}" data-transition>Nghe chuyển đoạn</button>` : ''}</li>`).join('')}</ol>`;
@@ -304,6 +306,16 @@ export async function renderAlbums({ app, sidebar, toast, isActive }) {
             approval.outerHTML = `<a class="button quiet" href="${escape(finalUrl)}">Tải Radio Edition đã duyệt</a>`;
           } catch (error) { toast(error.message); approval.disabled = false; }
         };
+        for (const button of panel.querySelectorAll('[data-delivery-approve]')) {
+          button.onclick = async () => {
+            const kind = button.dataset.deliveryApprove;
+            button.disabled = true;
+            try {
+              const { finalUrl } = await send(`/api/jobs/${job.id}/album/approve`, { confirm: true, kind });
+              button.outerHTML = `<a class="button quiet" href="${escape(finalUrl)}" download>Tải ${kind === 'video' ? 'MP4' : 'Clean Master'} đã duyệt</a>`;
+            } catch (error) { toast(error.message); button.disabled = false; }
+          };
+        }
       }
     } catch (error) { toast(error.message); }
     finally { button.disabled = false; }

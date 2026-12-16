@@ -35,7 +35,7 @@ const scope = name => new Set(String(process.env[name] || '').split(',').map(val
   .filter(value => assetId.safeParse(value).success));
 
 export function createMcpService({ dataRoot, sourceStore, projectStore, referenceStore, startAnalysis,
-  startVersion, startDifference, albumStore, startAlbum, findJob, describeJob, reconcileJob, processingStatus, adopt, checksum, approvalRequests, log }) {
+  startVersion, startDifference, albumStore, startAlbum, findJob, describeJob, reconcileJob, processingStatus, adopt, checksum, recoverAdoption, approvalRequests, log }) {
   const sources = scope('LUMA_MCP_SOURCE_IDS');
   const projects = scope('LUMA_MCP_PROJECT_IDS');
   const albums = scope('LUMA_MCP_ALBUM_IDS');
@@ -57,7 +57,13 @@ export function createMcpService({ dataRoot, sourceStore, projectStore, referenc
         if (error.code !== 'EEXIST') throw error;
         const existing = JSON.parse(await readFile(file, 'utf8'));
         if (existing.fingerprint !== fingerprint) throw failure(409, 'Request ID already exists with different arguments or scope.');
-        if (existing.state !== 'returned') throw failure(409, 'Request outcome is unresolved. Reconcile the workspace before creating a new request.');
+        if (existing.state !== 'returned') {
+          if (name === 'adopt_approved_version') {
+            const asset = await recoverAdoption(args);
+            if (asset) return { asset };
+          }
+          throw failure(409, 'Request outcome is unresolved. Reconcile the workspace before creating a new request.');
+        }
         if (existing.output.job?.id) {
           const job = await findJob(existing.output.job.id);
           if (!job) throw failure(409, 'The recorded job is unavailable. Reconcile the workspace before retrying.');
@@ -249,6 +255,7 @@ export function createMcpService({ dataRoot, sourceStore, projectStore, referenc
       }
       if (!approved) throw failure(409, 'The user has not approved this version.');
       return sourceStore.serialize(record.id, async () => {
+        sourceStore.assertSettled(record.id);
         const current = await readSource(record.id);
         checkRevision(current, args.revision);
         const filename = await assetPath(current, 'version', args.versionId);
@@ -257,7 +264,10 @@ export function createMcpService({ dataRoot, sourceStore, projectStore, referenc
         await log({ actor: 'local-mcp', tool: name, stage: 'asset-intent', sourceId: current.id,
           revision: current.revision, versionId: args.versionId, requestId: args.requestId, assetId,
           sha256: await checksum(filename) });
-        return { asset: await adopt(filename, current.title, assetId) };
+        const asset = await adopt(filename, current.title, assetId, { actor: 'local-mcp', operation: name,
+          requestId: args.requestId, sourceId: current.id, versionId: args.versionId, inputRevision: current.revision });
+        if (asset.reconciliationRequired) throw failure(503, 'Adoption committed and is awaiting durable reconciliation.');
+        return { asset };
       });
     }
     if (['render_preview', 'render_version'].includes(name)) {

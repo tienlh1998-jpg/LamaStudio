@@ -41,10 +41,11 @@ const validated = (schema, value) => {
 };
 
 export class AlbumStore {
-  constructor(dataRoot, sourceStore) {
+  constructor(dataRoot, sourceStore, journal) {
     this.dataRoot = dataRoot;
     this.root = path.join(dataRoot, 'albums');
     this.sourceStore = sourceStore;
+    this.journal = journal;
     this.queue = Promise.resolve();
   }
   folder(id) { return path.join(this.root, validated(UUID, id)); }
@@ -52,7 +53,14 @@ export class AlbumStore {
   backupFile(id) { return path.join(this.folder(id), 'album.backup.json'); }
   audio(id, trackId) { return path.join(this.folder(id), 'tracks', `${validated(UUID, trackId)}.wav`); }
 
-  async commit(album) {
+  async commit(album, options = {}) {
+    if (this.journal) {
+      const outcome = await this.journal.publish({ primary: this.file(album.id), value: album,
+        backup: this.backupFile(album.id), snapshot: { album, checksum: albumChecksum(album) },
+        ...options, expectedRevision: options.event?.inputRevision,
+        event: { operation: 'album-save', albumId: album.id, outputRevision: album.revision, ...options.event } });
+      return outcome.pending ? { ...album, backupPending: true } : album;
+    }
     await atomicJson(this.file(album.id), album);
     try {
       const filename = this.backupFile(album.id);
@@ -259,6 +267,7 @@ export class AlbumStore {
       if (current.tracks.length >= 50) throw fail(429, 'The album supports up to 50 tracks.');
       await guardWorkspacePath(this.dataRoot, this.sourceStore.sourceFile(input.sourceId));
       await guardWorkspacePath(this.dataRoot, this.sourceStore.backupFile(input.sourceId));
+      this.sourceStore.assertSettled(input.sourceId);
       const source = await this.sourceStore.read(input.sourceId);
       if (!source || source.revision !== input.sourceRevision || source.approvedVersionId !== input.versionId) {
         throw fail(409, 'The selected version is no longer the approved source master.');
@@ -273,13 +282,19 @@ export class AlbumStore {
       const to = this.audio(id, track.id);
       await guardWorkspacePath(this.dataRoot, from);
       await guardWorkspacePath(this.dataRoot, to);
-      await mkdir(path.dirname(to), { recursive: true });
-      await copyFile(from, to, constants.COPYFILE_EXCL);
-      try {
+      const stage = async () => {
+        await mkdir(path.dirname(to), { recursive: true });
+        await copyFile(from, to, constants.COPYFILE_EXCL);
         await syncFile(to);
         const latest = await this.sourceStore.read(source.id);
         if (latest?.revision !== source.revision) throw fail(409, 'Source changed while locking.');
-        const album = { ...current, tracks: [...current.tracks, track], revision: current.revision + 1 };
+      };
+      const album = { ...current, tracks: [...current.tracks, track], revision: current.revision + 1 };
+      if (this.journal) return this.commit(album, { stage, assets: [to], assetHashes: { [to]: version.provenance?.outputSha256 }, rollback: [to],
+        event: { operation: 'album-lock', actor: 'local-ui', inputRevision: current.revision,
+          sourceId: source.id, sourceRevision: source.revision, versionId: version.id, trackId: track.id } });
+      try {
+        await stage();
         return await this.commit(album);
       } catch (error) {
         await rm(to, { force: true });

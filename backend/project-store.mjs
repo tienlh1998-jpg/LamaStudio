@@ -1,7 +1,10 @@
-import { mkdir, readFile, readdir, rename, rm, open } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rm, open } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { validateProject, validId, projectFingerprint } from '../src/store.js';
+import { atomicJson } from './transaction-journal.mjs';
+import { guardWorkspacePath } from './mcp-service.mjs';
+export { atomicJson } from './transaction-journal.mjs';
 
 const digest = value => createHash('sha256').update(value).digest('hex');
 export async function syncFile(filename) {
@@ -9,16 +12,15 @@ export async function syncFile(filename) {
   try { await handle.sync(); }
   finally { await handle.close(); }
 }
-export async function atomicJson(filename, value) {
-  await mkdir(path.dirname(filename), { recursive: true });
-  const temporary = `${filename}.${randomUUID()}.tmp`; let handle;
-  try { handle = await open(temporary, 'wx'); await handle.writeFile(JSON.stringify(value, null, 2)); await handle.sync(); await handle.close(); handle = null; await rename(temporary, filename); }
-  finally { await handle?.close(); await rm(temporary, { force: true }).catch(() => {}); }
-}
 function failure(message, status = 400, current) { return Object.assign(new Error(message), { status, current }); }
 
+export function projectAssetIds(project) {
+  return new Set([project.audioAsset, project.alignmentVocalAsset, project.backgroundAsset, project.backgroundAudioAsset,
+    project.overlay?.asset, ...(project.backgroundSlides ?? []).map(slide => slide.asset)].filter(Boolean));
+}
+
 export class ProjectStore {
-  constructor(dataRoot, configRoot) { this.root = path.join(dataRoot, 'projects'); this.settingsFile = path.join(configRoot, 'settings.json'); this.queues = new Map(); }
+  constructor(dataRoot, configRoot, journal) { this.dataRoot = dataRoot; this.root = path.join(dataRoot, 'projects'); this.mediaRoot = path.join(dataRoot, 'media'); this.settingsFile = path.join(configRoot, 'settings.json'); this.queues = new Map(); this.journal = journal; }
   folder(id) { if (!validId(id)) throw failure('Mã dự án không hợp lệ.'); return path.join(this.root, id); }
   async settings() {
     const defaults = { computeProvider: 'auto', backupLimit: 20 };
@@ -61,9 +63,9 @@ export class ProjectStore {
     const pending = previous.catch(() => {}).then(action); this.queues.set(id, pending);
     pending.finally(() => { if (this.queues.get(id) === pending) this.queues.delete(id); }).catch(() => {}); return pending;
   }
-  save(project, expectedRevision, reason = 'auto') {
+  save(project, expectedRevision, reason = 'auto', staging = {}) {
     const normalized = validateProject(project);
-    return this.serialize(normalized.id, () => this.saveInternal(normalized, expectedRevision, reason));
+    return this.serialize(normalized.id, () => this.saveInternal(normalized, expectedRevision, reason, staging));
   }
   async makeBackup(id, record, reason) {
     const filename = `${String(record.savedAt).padStart(13, '0')}-${record.revision}.json`;
@@ -71,7 +73,7 @@ export class ProjectStore {
     const settings = await this.settings(); const names = await this.backupNames(id);
     for (const name of names.slice(settings.backupLimit)) await rm(path.join(this.folder(id), 'backups', name));
   }
-  async saveInternal(project, expectedRevision, reason) {
+  async saveInternal(project, expectedRevision, reason, staging = {}) {
     const current = await this.read(project.id);
     if (current && current.revision !== expectedRevision) throw failure('Dự án đã được thay đổi ở phiên khác. Bản chỉnh sửa này sẽ được giữ thành bản riêng.', 409, current);
     if (!current && expectedRevision) throw failure('Bản lưu gốc không còn ở kho này. Cần giữ thành một dự án mới.', 409);
@@ -81,7 +83,32 @@ export class ProjectStore {
     if (same && !current.recovered) return current;
     const record = { schema: 1, revision: randomUUID(), savedAt: Date.now(), reason, project: { ...project, updatedAt: project.updatedAt || Date.now() } };
     record.checksum = digest(JSON.stringify(record.project));
-    await atomicJson(path.join(this.folder(project.id), 'current.json'), record);
+    const primary = path.join(this.folder(project.id), 'current.json');
+    if (this.journal) {
+      const backup = reason === 'auto' ? undefined : path.join(this.folder(project.id), 'backups',
+        `${String(record.savedAt).padStart(13, '0')}-${record.revision}.json`);
+      const assets = staging.assets ?? [];
+      if (!staging.stage) {
+        const previous = current && reason !== 'restore' ? projectAssetIds(current.project) : new Set();
+        for (const id of projectAssetIds(project)) {
+          if (previous.has(id)) continue;
+          const metadata = path.join(this.mediaRoot, `${id}.json`);
+          await guardWorkspacePath(this.dataRoot, metadata);
+          const item = await readFile(metadata, 'utf8').then(JSON.parse).catch(error => {
+            if (error.code === 'ENOENT') throw failure('Media dự án không còn trong workspace.', 409);
+            throw error;
+          });
+          if (item.id !== id || item.temporary) throw failure('Media tạm không thể lưu vào dự án.', 409);
+          assets.push(metadata, path.join(this.mediaRoot, `${id}.bin`));
+        }
+      }
+      const outcome = await this.journal.publish({ primary, value: record, backup, snapshot: record,
+        assets, rollback: staging.rollback, stage: staging.stage,
+        expectedRevision: current?.recovered ? undefined : current?.revision,
+        event: { operation: 'project-save', projectId: project.id, inputRevision: expectedRevision, outputRevision: record.revision, reason } });
+      return { ...record, recovered: false, ...(outcome.pending ? { backupPending: true } : {}) };
+    }
+    await atomicJson(primary, record);
     let backupPending = false;
     if (reason !== 'auto') {
       try { await this.makeBackup(project.id, record, reason); }
@@ -113,6 +140,11 @@ export class ProjectStore {
       const current = await this.read(id);
       if (!current) throw failure('Không tìm thấy dự án.', 404);
       if (!expectedRevision || current.revision !== expectedRevision) throw failure('Dự án đã thay đổi ở phiên khác. Hãy tải lại danh sách rồi thử xóa lại.', 409, current);
+      if (this.journal) {
+        if (this.journal.isPending(path.join(this.folder(id), 'current.json'))) throw failure('Dự án đang chờ hoàn tất transaction.', 503);
+        const cleaned = await this.journal.retireDirectory(this.folder(id), 'project');
+        return { deleted: true, id, ...(!cleaned ? { cleanupPending: true } : {}) };
+      }
       await rm(this.folder(id), { recursive: true, force: true });
       return { deleted: true, id };
     });
