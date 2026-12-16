@@ -1,5 +1,7 @@
 # Release readiness
 
+Current verdict is **INTERNAL RELEASE CANDIDATE READY** for Windows local v0.4 default. The earlier checkpoint results below are historical. See the [current release gates](../qa-internal/RELEASE_BLOCKERS.md).
+
 | Scope | Status | Evidence |
 | --- | --- | --- |
 | Baseline compatibility | PASS | Initial 15-test checkpoint passed before changes. Existing backup, source recovery, cleanup, denoise and repair regression tests run in the final suite. |
@@ -33,3 +35,7 @@ Current internal candidate status is BLOCKED. Refer to the independent handoff a
 Core scope remains bound to the release criteria in the master prompt. Latest results separate tested single failures from unresolved cross-record and storage failures. Windows now enforces a single local writer for the canonical data directory. Project and source recovery tests prohibit publishing an uncommitted revision through backups. Album Studio can explicitly restore checksummed metadata, retaining the damaged metadata as evidence. Radio corrected delivery and approval, note history, and the actual MCP Advisor trial have fixture evidence. Optional ONNX stays disabled and unverified.
 
 **INTERNAL RELEASE CANDIDATE BLOCKED.** Use the current [blocker register](../qa-internal/RELEASE_BLOCKERS.md) and [handoff](../qa-internal/INDEPENDENT_QA_HANDOFF.md) for active status. The table above retains historical results.
+
+## Final release blocker closure after 679359f
+
+**INTERNAL RELEASE CANDIDATE READY** for the Windows local v0.4 default scope. The release evidence covers write-ahead recovery after actual process exit, simulated storage faults, recorded commit/rollback outcomes, scoped MCP, and independent approval of encoded Clean, Radio and full MP4. Edge verified 30:50 delivery and matching source hashes. Optional ONNX remains disabled and unqualified. [Closure gates](../qa-internal/RELEASE_BLOCKERS.md)

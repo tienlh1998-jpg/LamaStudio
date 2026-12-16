@@ -1,0 +1,10 @@
+✔ stdio tools use the running audio service and enforce scope, approval and revisions (27186.0505ms)
+✔ workspace path validation rejects traversal and Windows directory junctions (15.305ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 27973.4846

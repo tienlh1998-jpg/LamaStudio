@@ -1,5 +1,43 @@
 # LamaStudio v0.4 independent QA handoff
 
+**INTERNAL RELEASE CANDIDATE READY — Windows local default.**
+
+Implementation 257807fa1f4576918fb810155f3ee458bd969de4. Branch upgrade/v0.4-audio-engineering. This verdict covers internal QA gates. Independent retest records its own acceptance decision. The application identifies as 0.4.0-dev.
+
+## Verified scope
+
+- Transactional JSON writes use an atomic primary rename. Recovery runs after the Windows writer lock and before the HTTP listener. It resolves owned staged assets, refreshes backups, and writes checksummed commit or rollback receipts. Tests cover partial writes, asset checksum mismatch, stale revision, repeat recovery, and actual process termination followed by server startup. ENOSPC and EACCES are simulated at the storage adapter. Filesystem collision tests use disposable QA directories. [Boundaries and invariants](TRANSACTION_BOUNDARIES.md)
+- Edge approved Clean audio and full MP4 separately after technical QC, with final links bound to the encoded hashes. Radio has its independent approval. The 30:50 export has 88,800,000 audio frames, 1080p synchronized video, 1777 Hz cue at 1847.2 s and the cue at 2.2 s in the 5-second preview. All ten fixture input checksums matched. A separate 665-second run also passed. [Long QC](evidence/final-closure/long-cue.json) · [665-second QC](evidence/final-closure/cue.json)
+- The first exact-checkpoint full run exceeded the MCP harness timeout under parallel load. The qualification rerun limits test-file concurrency to two and retains the original assertions and per-test deadline. The final full suite, actual MCP stdio including repeated competing/cancelled jobs, Edge transition and recovery, keyboard SRT/settings, and default npm audit provide the release evidence. [Regression](evidence/final-closure/regression.log) · [MCP](evidence/final-closure/mcp-pressure.log) · [Edge](evidence/final-closure/edge.log) · [Keyboard and settings](evidence/final-closure/ux.log) · [Dependency audit](evidence/final-closure/default-audit.json)
+
+## Reproduce
+
+Windows, Node 24.21.0, FFmpeg and FFprobe 9.0.2, and Edge were used for acceptance. The harnesses use disposable data roots and fixture media. Run from the repo root.
+
+```powershell
+npm ci
+$env:FFMPEG_BIN = (Get-Command ffmpeg).Source
+$env:LUMA_ENABLE_ONNX = '0'
+npm run check
+node --test --test-concurrency=2 tests/*.test.mjs
+node --test tests/transaction-journal.test.mjs tests/mcp.test.mjs
+node tools/acceptance-rc-transition.mjs
+node tools/acceptance-local-capabilities.mjs
+node tools/acceptance-album-ui.mjs exports/rc-qa/independent-final --long
+npm audit --omit=dev
+```
+
+## Qualification limits and production integrity
+
+The default Windows local product is the candidate. Optional ONNX and model-dependent workflows remain NOT VERIFIED and disabled by default. Actual power interruption, physical disk loss and specific screen-reader combinations remain unqualified. A transaction that cannot be classified by its fingerprints blocks startup to preserve evidence. See the [gate register](RELEASE_BLOCKERS.md).
+
+The production album JSON SHA-256 is AEC33EDFB74974908DD600BE841F68A2F203F414BEE3394112E93CEFE03EC134. Track 04 locked WAV SHA-256 is 04A26AE09FD97D4C7CD17B7F4710EAEC0D7A34246286B4195EF3771BC326592A. Both matched the prior checkpoint. Track 04 revision remains b7b2e138-9d02-43dc-a2f8-9ddb46eda795. Approval tests use QA artifacts.
+
+---
+
+## Historical checkpoint records
+
+
 **INTERNAL RELEASE CANDIDATE BLOCKED**
 
 Version 0.4.0-dev on upgrade/v0.4-audio-engineering. Implementation checkpoint 404e05f7a08470f4e65c5feb0946e40b4441cca2. Baseline retest was 87904a4. This update covers F03, F01 and F05. Prior draft-pair and Advisor evidence remains under evidence/followup. All new processing used synthetic fixtures and an isolated data root.

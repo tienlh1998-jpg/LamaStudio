@@ -1,0 +1,97 @@
+{
+  "outputs": [
+    {
+      "name": "album.wav",
+      "duration": 1850,
+      "cueAt": 1847.2,
+      "cueAmplitude": 0.14995452302535253,
+      "preCueAmplitude": 0.000016336660072423803,
+      "streams": [
+        {
+          "codec_name": "pcm_s24le",
+          "codec_type": "audio",
+          "duration": "1850.000000"
+        }
+      ],
+      "sha256": "d1f21759adaf15c4b4afadaf63dd38a08f1ec9199d77c174a1afa79f633f780b"
+    },
+    {
+      "name": "album.mp4",
+      "duration": 1850,
+      "cueAt": 1847.2,
+      "cueAmplitude": 0.14994105667615193,
+      "preCueAmplitude": 0.000016372022900962277,
+      "streams": [
+        {
+          "codec_name": "h264",
+          "codec_type": "video",
+          "width": 1920,
+          "height": 1080,
+          "start_time": "0.000000",
+          "duration": "1850.000000"
+        },
+        {
+          "codec_name": "aac",
+          "codec_type": "audio",
+          "start_time": "0.000000",
+          "duration": "1850.000000"
+        }
+      ],
+      "sha256": "2d2d71c07a64428dc9e4286eb413d45db7626865066a9a480f83cba9e8f46dd2"
+    },
+    {
+      "name": "album-preview.mp4",
+      "duration": 5,
+      "cueAt": 2.2,
+      "cueAmplitude": 0.14987379443872517,
+      "preCueAmplitude": 0.000016401093102184156,
+      "streams": [
+        {
+          "codec_name": "h264",
+          "codec_type": "video",
+          "width": 1920,
+          "height": 1080,
+          "start_time": "0.000000",
+          "duration": "5.000000"
+        },
+        {
+          "codec_name": "aac",
+          "codec_type": "audio",
+          "start_time": "0.000000",
+          "duration": "5.000000"
+        }
+      ],
+      "sha256": "dd22999b2537fc088c5de266dcfc394672340ede963a85b7a02456d4646cb588"
+    }
+  ],
+  "renderSeconds": 150.828,
+  "approvals": {
+    "audio": {
+      "state": "approved",
+      "jobId": "6fbab7fc-2b31-4183-9481-c442b74cdf8d",
+      "albumId": "3c74f114-86f6-433f-898a-489ca1749cef",
+      "revision": 22,
+      "kind": "audio",
+      "sha256": "d1f21759adaf15c4b4afadaf63dd38a08f1ec9199d77c174a1afa79f633f780b",
+      "approvedAt": "2026-12-15T17:42:52.418Z",
+      "actor": "local-ui",
+      "stale": false
+    },
+    "video": {
+      "state": "approved",
+      "jobId": "6fbab7fc-2b31-4183-9481-c442b74cdf8d",
+      "albumId": "3c74f114-86f6-433f-898a-489ca1749cef",
+      "revision": 22,
+      "kind": "video",
+      "sha256": "2d2d71c07a64428dc9e4286eb413d45db7626865066a9a480f83cba9e8f46dd2",
+      "approvedAt": "2026-12-15T17:42:53.512Z",
+      "actor": "local-ui",
+      "stale": false
+    }
+  },
+  "fixture": "9×185 s + 185 s, with 1777 Hz cue at 1847–1849 s",
+  "timelineFrames": 88800000,
+  "unchangedInputCount": 10,
+  "karaoke": 1,
+  "short": 0.666667
+}

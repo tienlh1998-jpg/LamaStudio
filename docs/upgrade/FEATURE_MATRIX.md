@@ -30,3 +30,12 @@ Verified through fixtures: Advisor decisions, native signal stats, transition fo
 | Core | Project/source/version integrity, timing and karaoke render, DSP and Advisor, Effect Chain, local MCP, Album Studio and QA exports | Fixture pass for covered cases. Remaining fault, approval, accessibility and capacity gates are listed in the current blocker register. |
 | Optional, off by default | ONNX, stem separation, vocal-stem QC and automatic alignment | NOT VERIFIED on real models. Separate installer and capability state. Manual timing and normal video export work without ONNX. |
 | Production workflow | Real audio and artistic review | Existing Track 04 approval preserved. Technical fixture evidence does not confer approval on other real assets. |
+
+## Final v0.4 qualification
+
+| Scope | Qualification |
+| --- | --- |
+| Core reliability | JSON write-ahead journal, recovery before startup, checksummed outcome receipts, revision gates and safe staged-asset cleanup pass fault tests. |
+| Core release delivery | Clean/Radio audio and full MP4 use independent QC, separate approval, and SHA-256-bound final downloads. |
+| Core browser and legacy | Windows default browser suite, keyboard subtitle/settings, project-package and karaoke restart checks pass. |
+| Optional models | ONNX and model-specific tools remain disabled by default and NOT VERIFIED on real models. |

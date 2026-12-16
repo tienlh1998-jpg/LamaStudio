@@ -1,0 +1,100 @@
+✔ TEST-LAMA-003: decoded fixtures traverse backend analysis and advisor routes (18516.2244ms)
+ℹ clean-pcm: NO_PROCESSING_REQUIRED; job 5becb8f1-0ff5-4a05-ae00-5c1bb835c67d, report 5237ac08-3560-4ce1-be84-48d5e4606318
+ℹ silence: INSUFFICIENT_EVIDENCE; job 6971c55a-8b50-4881-9b97-b4737894e3ae, report b1f8228c-af0f-43ff-b72f-08489ef228dd
+ℹ stable-tone: TRIAL_RECOMMENDED; job 659b07b7-fae9-4c79-8972-9516dcb32012, report c992e7fc-01db-4873-96da-12dbae3d12de
+ℹ harmonic-content: LISTENING_REVIEW_REQUIRED; job c091f6f8-afac-4731-94ed-bf109d0178b5, report 62470f84-8463-4b2e-8fe1-421921f9dbbf
+ℹ quiet-only: INSUFFICIENT_EVIDENCE; job 0fe8dd13-5464-42ad-9aa3-03be9d31872b, report ed14f843-e443-43bb-b9d8-ad129756c748
+ℹ dc-offset: PROCESSING_RECOMMENDED; job 12c22e2f-7436-41af-ae7d-112b08306712, report c79aae5d-d266-4c73-9154-ca9f6e29888f
+ℹ hard-clip: MANUAL_INTERVENTION_REQUIRED; job e2ff9cf5-715a-4721-849c-e1d7f19173d6, report bf44a220-b2c6-4b33-bbd3-5daf4aaf39be
+ℹ stereo-imbalance: LISTENING_REVIEW_REQUIRED; job a8f782dc-4836-42b8-a4bb-370c4bbd6183, report 5d8c425b-fe4a-42f4-a111-326a61ba35d8
+ℹ quiet-program: LISTENING_REVIEW_REQUIRED; job de741e90-cbe1-4ffa-9a32-8b782ad3ddc6, report 35a10d4f-572d-4a7d-a24e-9393556cd007
+ℹ headroom: LISTENING_REVIEW_REQUIRED; job 6c800c7e-4cbb-4929-bf00-3d55f7f38721, report a995b217-2719-42ad-8737-a7bb2047cba3
+ℹ bright-mix: LISTENING_REVIEW_REQUIRED; job 4789d17b-57e5-4448-a9d6-929ddb3122b7, report b5d89240-3f36-44ba-b0b2-2551fe699a27
+ℹ upper-burst: LISTENING_REVIEW_REQUIRED; job bb38b145-ad09-4b53-a2a2-bf2c9041eb5f, report 8fbe2558-877d-4feb-8ac2-b59bb51c1c9f
+ℹ dc-and-balance: PROCESSING_RECOMMENDED; job d9c660b8-b898-4079-b373-e346daf5f7b7, report d9f284fc-10f0-4954-94fa-d648e65ff51c
+✔ album timeline validates crossfades and computes chapter frames (2.6374ms)
+✔ streams a ten-track 30-minute album with sample-derived chapter times (42494.3592ms)
+✔ renders 1080p album video with reactive audio and chapter titles (1121.7701ms)
+✔ mastering measures and renders the entire long mono input without changing its hash (44726.9204ms)
+✔ analysis identifies separate full-file and sampled coverage beyond 600 seconds (6676.3659ms)
+✔ mastering preserves stereo and publishes no file on cancellation or silence (1546.7977ms)
+✔ mastering encodes each requested format and refuses to replace an existing output (7582.6115ms)
+✔ region report uses source coordinates and excludes signal outside the selected interval (773.3316ms)
+▶ each effect renders a stereo fixture with its registered defaults
+  ✔ gain (204.5273ms)
+  ✔ highpass (194.6575ms)
+  ✔ lowpass (191.5691ms)
+  ✔ parametricEq (249.689ms)
+  ✔ precisionTonalRepair (285.6279ms)
+  ✔ lowShelf (178.9526ms)
+  ✔ highShelf (183.7313ms)
+  ✔ notch (192.8471ms)
+  ✔ dehum (299.4826ms)
+  ✔ declick (219.1802ms)
+  ✔ deesser (176.402ms)
+  ✔ compressor (174.938ms)
+  ✔ limiter (193.8747ms)
+  ✔ stereoBalance (262.7247ms)
+  ✔ stereoWidth (252.4369ms)
+  ✔ denoise (185.9626ms)
+  ✔ deharsh (176.1691ms)
+  ✔ matchEq (444.1873ms)
+  ✔ loudnorm (484.7817ms)
+✔ each effect renders a stereo fixture with its registered defaults (4983.259ms)
+✔ invalid parameters and unsupported schema versions fail validation (0.9137ms)
+✔ de-hum attenuates mains hum while retaining the fixture tone (510.4212ms)
+✔ regional gain preserves the dry samples and duration outside a tapered edit (554.6201ms)
+✔ stdio tools use the running audio service and enforce scope, approval and revisions (34145.6442ms)
+✔ workspace path validation rejects traversal and Windows directory junctions (10.594ms)
+✔ precision EQ preserves the normal EQ bound and models stable Q=200 across rates (18.4553ms)
+✔ bounded tonal scan reaches the end and leaves harmonic origin unknown (1640.1559ms)
+✔ silence, broadband noise and a drifting tone produce no persistent component (985.1735ms)
+✔ precision region keeps the dry exterior and the difference monitor preserves frame count (1535.8169ms)
+✔ precision restoration retains an isolated transient at 44.1, 48 and 96 kHz (1825.0547ms)
+✔ TEST-LAMA-004: order, bypass, cancellation and immutable source (1150.7339ms)
+✔ draft roster stays separate from version locks and guards rendering (94.533ms)
+✔ TEST-LAMA-006/007/008: locked clean dynamics and separately measured Radio Edition (4391.4132ms)
+ℹ {"targetLufs":-16,"truePeak":-1.5,"steps":[{"type":"highpass","schemaVersion":1,"enabled":true,"frequency":30,"q":1}],"filterDiagnostic":{"sampleRate":48000,"effectiveTargetLufs":-16,"deviation":{"lufs":-0.019999999999999574,"truePeak":-10.88},"withinTarget":true,"filename":"radio-initial.flac","targetLufs":-16,"truePeak":-1.5,"normalization":"linear","before":{"lufs":-24.12,"truePeak":-20.5,"lra":5},"after":{"lufs":-16.02,"truePeak":-12.38,"lra":5}},"baseline":{"lufs":-15.4,"truePeakDb":-12.4,"crestDb":5.374605000000001,"duration":10,"frames":480000},"correction":{"status":"applied","gainDb":-0.6,"candidate":{"lufs":-16,"truePeakDb":-13,"crestDb":5.3746079999999985,"duration":10,"frames":480000},"reason":null},"independentCheck":{"lufs":-16,"truePeakDb":-13,"crestDb":5.3746079999999985,"duration":10,"frames":480000,"sampleRate":48000,"channels":2,"method":"FFmpeg ebur128, encoded output native decode","withinTarget":true},"approvalState":"audition","validation":"TECHNICAL_PASS"}
+✔ Radio rejects unmeasurable silence and holds the peak ceiling on a transient fixture (3778.1631ms)
+ℹ {"name":"silence","qc":{"lufs":null,"truePeakDb":null,"crestDb":null,"duration":10,"frames":480000},"radio":{"targetLufs":-16,"truePeak":-1.5,"steps":[],"filterDiagnostic":null,"baseline":{"lufs":null,"truePeakDb":null,"crestDb":null,"duration":10,"frames":480000},"correction":{"status":"skipped","reason":"No usable loudness or true-peak measurement."},"independentCheck":{"lufs":null,"truePeakDb":null,"crestDb":null,"duration":10,"frames":480000,"sampleRate":48000,"channels":2,"method":"FFmpeg ebur128, encoded output native decode","withinTarget":false},"approvalState":"audition","validation":"TECHNICAL_BLOCK"}}
+ℹ {"name":"impulse","qc":{"lufs":-16,"truePeakDb":-1.6,"crestDb":16.22158,"duration":10,"frames":480000},"radio":{"targetLufs":-16,"truePeak":-1.5,"steps":[],"filterDiagnostic":{"sampleRate":48000,"effectiveTargetLufs":-16,"deviation":{"lufs":-0.05999999999999872,"truePeak":-0.1100000000000001},"withinTarget":true,"filename":"radio-initial.wav","targetLufs":-16,"truePeak":-1.5,"normalization":"dynamic","before":{"lufs":-22.15,"truePeak":-3.63,"lra":0},"after":{"lufs":-16.06,"truePeak":-1.61,"lra":0}},"baseline":{"lufs":-16,"truePeakDb":-1.6,"crestDb":16.22158,"duration":10,"frames":480000},"correction":{"status":"unnecessary","reason":null},"independentCheck":{"lufs":-16,"truePeakDb":-1.6,"crestDb":16.22158,"duration":10,"frames":480000,"sampleRate":48000,"channels":2,"method":"FFmpeg ebur128, encoded output native decode","withinTarget":true},"approvalState":"audition","validation":"TECHNICAL_PASS"}}
+✔ media cleanup protects every asset role retained by a project backup (109.6363ms)
+✔ unreadable project backup blocks media deletion (33.4424ms)
+✔ shorts remain video after restart and survive audio-only cleanup (27.7219ms)
+✔ running short is preserved by video cleanup (10.1767ms)
+✔ source metadata recovers latest saved revision and preserves damaged metadata (120.274ms)
+✔ source without a valid recovery snapshot stays visible as a warning (67.5952ms)
+✔ source recovery snapshot does not resurrect a deleted take (66.9551ms)
+✔ recovery snapshot checksum detects modified metadata (34.7486ms)
+✔ zero denoise produces unchanged PCM samples instead of failing FFmpeg (376.6102ms)
+✔ very small nonzero denoise strength uses a supported filter parameter (0.6745ms)
+✔ source repair reduces targeted frequencies and leaves a zero-strength version unchanged (950.2574ms)
+✔ transaction adapter injects ENOSPC at prepare (92.0811ms)
+✔ transaction adapter injects EACCES at primary (122.3798ms)
+Transaction recovery pending: 5772ec2e-9865-415a-90c7-2981b93f049e ENOSPC
+✔ transaction adapter injects ENOSPC at backup (164.484ms)
+Transaction recovery pending: 8cc624f6-39a5-4036-b0ca-450d4ad6f806 EACCES
+✔ transaction adapter injects EACCES at audit (105.8777ms)
+✔ asset write failure removes only owned partial data (61.7057ms)
+✔ same-size staged corruption cannot publish invalid metadata (55.9378ms)
+✔ process termination before-primary and repeated recovery (1690.8672ms)
+✔ process termination after-primary and repeated recovery (1684.0137ms)
+Transaction recovery pending: 892855bd-bbb6-434d-8fee-a581968aff5d EACCES
+✔ revision mismatch quarantines pending work and preserves evidence (75.0421ms)
+Transaction recovery pending: cc2ceeda-b2aa-46c2-9a33-5a8ded18a084 ENOSPC
+✔ album lock rolls back snapshot on metadata failure and source approval survives an audit fault (448.9513ms)
+Retired record awaits cleanup: source-2dbbd6df-671d-4546-b174-407c1867d670 EACCES
+✔ directory retirement hides the record atomically and resumes only its owned cleanup (94.1149ms)
+✔ failed source publication cannot advance the recovery snapshot (84.6263ms)
+Source committed; recovery snapshot refresh failed: 1319817c-5070-48c6-8044-22d52a6e74ba EPERM
+✔ source removal preserves WAV bytes when the recovery snapshot cannot commit (107.1232ms)
+✔ failed project publication keeps the last committed recovery revision (44.8586ms)
+✔ album snapshot allows explicit recovery and preserves the damaged record (106.5555ms)
+ℹ tests 69
+ℹ suites 0
+ℹ pass 69
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 98135.4333

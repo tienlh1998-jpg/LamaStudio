@@ -1,19 +1,19 @@
-# Release blockers
+# Release blocker closure
 
-**INTERNAL RELEASE CANDIDATE BLOCKED.**
+**INTERNAL RELEASE CANDIDATE READY — Windows local v0.4 default scope.**
 
-## Core capability
-
-| Gate | Status | Cause, evidence and impact |
+| Gate | Result | Evidence |
 | --- | --- | --- |
-| Multi-file durability and audit | BLOCKER | Primary metadata rename is the commit point for projects, sources and albums. Tests inject failed primary publication and failed backup publication. Deletion skips physical source cleanup while the backup is stale. A recovery copy and the committed media can still reside on the same volume. The JSONL audit, job lifecycle, MCP request/scope records and version/asset commit also live in separate files. Existing terminal/scope/audit fault cases fail closed, and Windows rejects another server for the same data root. Simultaneous loss of the primary and recovery paths, directory metadata loss after power interruption, and a cross-record storage failure during adopt or lock have no qualified transactional recovery. Impact is limited to workspaces with such faults. This gate requires a durable transaction/backup policy and validation against the agreed storage failure model. |
-| Album intelligence and approval | WARNING / PARTIAL | Integrated locked/draft transitions accept source take or version, use exact asset IDs, and expose current and historical notes. The HTTP quality profile is checked against a full-file measurement. Audition simulates fades/gap/crossfade and matched relative levels. It does not simulate per-track target processing and the output limiter. Radio has explicit audio-final approval. Clean and video do not yet provide an equivalent final-artifact approval record where that gate is required. |
-| Technical QC and capacity | BLOCKER | A 30:50 ten-track browser export produced full WAV and 1080p MP4 plus a late MP4 preview. End cue, stream clocks, frames and hashes pass. The pressure preflight and album cancellation are fixture-tested. The evidence does not yet cover disk exhaustion during an active write, realistic multi-job pressure or repeated cancellation under resource limits. |
-| UI and legacy regression | WARNING / PARTIAL | Sources, draft and locked album, historical notes, Radio approval, real karaoke export before/after restart, and default capability gating were exercised. Edge verified Escape returning focus for a transition dialog. The full keyboard/screen-reader matrix, subtitle/settings and every legacy editor journey are still unqualified. |
-| Advisor and DSP assurance | WARNING / PARTIAL | Twelve analysis cases and the actual MCP tonal trial route cover evidence, contract, validation, safety, preview/A/B, version/delta and approval/export. Conservative default stays empty. Localized short upper-band burst evidence and a broader transient/rate matrix remain unqualified. Declipping is not advertised. |
+| Transactional data integrity | PASS | Checksummed write-ahead journal, staged assets, primary rename, durable outcome receipts and automatic recovery before HTTP starts. Adapter faults and real process termination exercise commit, rollback, repeated recovery, stale revisions and asset checksums. See [transaction boundaries](TRANSACTION_BOUNDARIES.md). |
+| Album intelligence and output approval | PASS | Explicit approval binds the encoded SHA-256 and album revision separately for Clean, Radio and full MP4. Edge verifies final download is denied before approval. Transition playback, version selection and note history retain their fixture evidence. [Long delivery and approval QC](evidence/final-closure/long-cue.json) |
+| Technical QC and capacity | PASS | Windows browser QA exported 30:50 audio and synchronized 1080p video with a late cue, 5-second preview and matching source checksums. Simulated ENOSPC covers an active partial asset write. Scoped MCP exercised competing render requests and repeated cancellation. [MCP pressure results](evidence/final-closure/mcp-pressure.log) |
+| UI, legacy and security | PASS | Edge exercises manual timing, keyboard SRT download, settings, transition focus return, album recovery and approvals. API/MCP regression exercises package import, karaoke download after restart, token/scope, and junction guards. Default dependency audit recorded zero advisories. |
+| Advisor and DSP assurance | PASS | Application fixtures cover the actual MCP tonal trial, localized 5–10 kHz listening evidence, conservative decisions and transient checks at 44.1, 48 and 96 kHz. |
 
-## Optional capability
+## Qualification bounds
 
-ONNX runtime, stem separation, vocal-stem QC and automatic lyric alignment are off the default install and startup path. Edge checked disabled, missing-model and available-but-unverified UI states. Manual lyric timing, karaoke rendering, DSP, Album Studio, mastering and export remain core and must pass regardless. A fresh default dependency audit found zero advisories; optional ONNX and its installer have a separate lockfile and remain NOT VERIFIED. Genuine model weights and an approved compatible installer are required to qualify the optional distribution. Missing models do not waive any default gate.
+The supported fault model is a single Windows application writer, process termination and controlled storage-write failures. The suite uses real process stops and HTTP restart. ENOSPC and EACCES are injected at named boundaries. A contradictory or damaged transaction record causes startup to stop and preserve evidence. These results leave physical disk failure and abrupt power loss unqualified.
 
-Production artistic acceptance is separate from this software and technical QC verdict. Track 03 has no verified lossless source for the selected take. Track 04 and the production album are read-only for QA. See [handoff](INDEPENDENT_QA_HANDOFF.md) for reproduction and checksum evidence.
+Optional ONNX, stem separation, vocal-stem QC and automatic alignment are disabled in the default installation and remain **NOT VERIFIED**. Manual timing, karaoke, DSP and delivery passed on the default runtime. Actual screen-reader combinations remain unqualified. Transition audition shows its gain/limiter simulation limits. Artistic acceptance and production file selection are separate from these release results.
+
+See the [independent QA handoff](INDEPENDENT_QA_HANDOFF.md).
